@@ -380,13 +380,13 @@
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
-    transition: background-color 0.14s, border-color 0.14s, color 0.14s, opacity 0.14s, transform 0.08s;
+    transition: background-color 0.14s, border-color 0.14s, color 0.14s, opacity 0.14s;
   }
   .btn:hover:not(:disabled) {
     background: var(--surface-hover);
     border-color: var(--border-strong);
   }
-  .btn:active:not(:disabled) { transform: scale(0.99); }
+  .btn:active:not(:disabled) { opacity: 0.86; }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; }
 
   .btn-primary {
@@ -1605,6 +1605,73 @@
     font-size: 0.72rem;
     color: var(--ink-muted);
   }
+  .sheet-progress-track {
+    height: 2px;
+    width: 100%;
+    background: transparent;
+    flex-shrink: 0;
+  }
+  .sheet-progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    transition: width 0.08s linear;
+  }
+  .sheet-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .confirm-card {
+    width: min(410px, calc(100vw - 32px));
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sheet);
+    overflow: hidden;
+    transform: translateY(8px) scale(0.98);
+    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .modal-backdrop.open .confirm-card { transform: translateY(0) scale(1); }
+  .confirm-body {
+    padding: 20px 22px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .confirm-title {
+    margin: 0;
+    font-size: 0.98rem;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .confirm-msg {
+    margin: 0;
+    font-size: 0.85rem;
+    line-height: 1.65;
+    color: var(--ink-secondary);
+  }
+  .btn-danger {
+    background: var(--crimson);
+    border-color: var(--crimson);
+    color: #ffffff;
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--crimson) 88%, black);
+    border-color: color-mix(in srgb, var(--crimson) 88%, black);
+    color: #ffffff;
+  }
+  .nblm-btn {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
+    background: color-mix(in srgb, var(--accent) 7%, transparent);
+  }
+  .nblm-btn.hidden { display: none; }
+  .composer-body.drag-over {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 5%, var(--input-bg));
+  }
 
   /* =========================================================
      CLEAN SETTINGS MODAL
@@ -2085,6 +2152,10 @@
       </div>
 
       <div class="toolbar-end">
+        <button id="openNotebookLMBtn" class="btn btn-subtle btn-sm nblm-btn hidden" type="button" title="معاينة ونسخ ملف NotebookLM المجمّع لهذه المادة">
+          <svg class="svg-ico xs" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>ملف NotebookLM</span>
+        </button>
         <div class="mini-search">
           <svg class="svg-ico xs" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="11" cy="11" r="7.5"/>
@@ -2143,11 +2214,19 @@
         <h2 id="transcriptTitle" class="sheet-title">معاينة التفريغ</h2>
         <span id="transcriptStats" class="sheet-stats">قارئ التفريغ النصي</span>
       </div>
-      <button class="icon-btn sm" data-close="transcriptModal" type="button" aria-label="إغلاق">
-        <svg class="svg-ico" viewBox="0 0 24 24">
-          <path d="M18 6L6 18M6 6l12 12"/>
-        </svg>
-      </button>
+      <div class="sheet-head-actions">
+        <button id="readerPrevBtn" class="icon-btn sm" type="button" title="المحاضرة السابقة" aria-label="المحاضرة السابقة">
+          <svg class="svg-ico xs" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
+        <button id="readerNextBtn" class="icon-btn sm" type="button" title="المحاضرة التالية" aria-label="المحاضرة التالية">
+          <svg class="svg-ico xs" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <button class="icon-btn sm" data-close="transcriptModal" type="button" aria-label="إغلاق">
+          <svg class="svg-ico" viewBox="0 0 24 24">
+            <path d="M18 6L6 18M6 6l12 12"/>
+          </svg>
+        </button>
+      </div>
     </div>
 
     <div class="sheet-saved-bar">
@@ -2190,7 +2269,10 @@
       </div>
     </div>
 
-    <div class="sheet-scroll">
+    <div class="sheet-progress-track" aria-hidden="true">
+      <div id="readerScrollFill" class="sheet-progress-fill"></div>
+    </div>
+    <div id="readerScrollBox" class="sheet-scroll">
       <article id="transcriptContent" class="transcript-article">جاري التحميل...</article>
     </div>
   </div>
@@ -2291,6 +2373,20 @@
         <button class="btn btn-primary" type="submit">حفظ الإعدادات</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- CLEAN IN-APP CONFIRMATION DIALOG -->
+<div id="confirmModal" class="modal-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+  <div class="confirm-card">
+    <div class="confirm-body">
+      <h3 id="confirmTitle" class="confirm-title">تأكيد الإجراء</h3>
+      <p id="confirmMessage" class="confirm-msg"></p>
+    </div>
+    <div class="modal-foot">
+      <button id="confirmCancelBtn" class="btn btn-ghost btn-sm" type="button">تراجع</button>
+      <button id="confirmOkBtn" class="btn btn-danger btn-sm" type="button">تأكيد</button>
+    </div>
   </div>
 </div>
 
@@ -2572,7 +2668,8 @@
     $("activeModelText").textContent = primaryModel;
   }
 
-  // Render Courses Strip + Autocomplete + Hidden #courseFilter
+  // Render Courses Strip + Autocomplete + Hidden #courseFilter (memoized to prevent hover flicker)
+  let lastCoursesSig = "";
   function renderCourses() {
     const allJobs = [...state.jobsById.values()];
     const counts = new Map();
@@ -2583,6 +2680,16 @@
     if (state.courseFilter !== "all" && !state.courses.some((c) => c.id === state.courseFilter)) {
       state.courseFilter = "all";
     }
+
+    const nblmBtn = $("openNotebookLMBtn");
+    if (nblmBtn) {
+      const hasCourseDone = state.courseFilter !== "all" && allJobs.some((j) => j.course_id === state.courseFilter && j.status === "done");
+      nblmBtn.classList.toggle("hidden", !hasCourseDone);
+    }
+
+    const sig = `${state.courseFilter}|${allJobs.length}|${state.courses.map((c) => `${c.id}:${c.name}:${counts.get(c.id) || 0}`).join(",")}`;
+    if (sig === lastCoursesSig) return;
+    lastCoursesSig = sig;
 
     $("courseSuggestions").innerHTML = state.courses
       .map((c) => `<option value="${escapeHtml(c.name)}"></option>`)
@@ -2725,14 +2832,112 @@
 
     const container = $("jobsList");
     if (filtered.length === 0) {
-      container.innerHTML = '<div class="filter-empty">لا توجد محاضرات مطابقة للتصفية الحالية.</div>';
+      if (!container.querySelector(".filter-empty")) {
+        container.innerHTML = '<div class="filter-empty">لا توجد محاضرات مطابقة للتصفية الحالية.</div>';
+      }
       return;
     }
 
-    container.innerHTML = filtered.map(renderJobRow).join("");
+    // Keyed in-place DOM reconciliation (eliminates hover/click flicker on live SSE ticks)
+    const emptyEl = container.querySelector(".filter-empty");
+    if (emptyEl) emptyEl.remove();
+
+    const existingMap = new Map();
+    for (const child of Array.from(container.children)) {
+      const jid = child.getAttribute("data-job-id");
+      if (jid) existingMap.set(jid, child);
+    }
+
+    const keepIds = new Set(filtered.map((j) => j.id));
+    for (const [jid, el] of existingMap.entries()) {
+      if (!keepIds.has(jid)) {
+        el.remove();
+        existingMap.delete(jid);
+      }
+    }
+
+    filtered.forEach((j, idx) => {
+      const structSig = getJobStructSig(j);
+      let row = existingMap.get(j.id);
+      if (!row) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = renderJobRow(j, structSig).trim();
+        row = tmp.firstElementChild;
+        existingMap.set(j.id, row);
+      } else if (row.getAttribute("data-struct-sig") !== structSig) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = renderJobRow(j, structSig).trim();
+        const nextRow = tmp.firstElementChild;
+        row.replaceWith(nextRow);
+        row = nextRow;
+        existingMap.set(j.id, row);
+      } else {
+        patchJobRowDynamic(row, j);
+      }
+
+      const currentAtIdx = container.children[idx];
+      if (currentAtIdx !== row) {
+        container.insertBefore(row, currentAtIdx || null);
+      }
+    });
   }
 
-  function renderJobRow(j) {
+  function getJobStructSig(j) {
+    const vdl = state.videoDownloads[j.id] || null;
+    const vStatus = vdl ? (vdl.status || "") : "";
+    const statusKey = j.status || "queued";
+    const stageKey = STAGE_MAP[j.stage] ? j.stage : statusKey;
+    const showProg = ACTIVE_STATUSES.has(statusKey) || statusKey === "paused" || (statusKey === "failed" && Number(j.progress || 0) > 0);
+    return [
+      statusKey,
+      stageKey,
+      vStatus,
+      showProg ? "1" : "0",
+      state.courseFilter === "all" ? "all" : "one",
+      j.error_message || "",
+      j.title || "",
+      j.seq_num || 0
+    ].join("|");
+  }
+
+  function patchJobRowDynamic(row, j) {
+    const statusKey = j.status || "queued";
+    const isActive = ACTIVE_STATUSES.has(statusKey);
+    const rawPct = Number(j.progress || 0);
+    const pct = Math.max(0, Math.min(100, statusKey === "done" ? 100 : rawPct));
+
+    const pctEl = row.querySelector(".stage-pct");
+    if (pctEl) pctEl.textContent = `${pct.toFixed(0)}%`;
+
+    const fillEl = row.querySelector(".progress-fill");
+    if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+
+    const metricsEl = row.querySelector(".job-metrics");
+    if (metricsEl && isActive) {
+      const metrics = [];
+      const spd = formatSpeed(j.speed_bps);
+      const dl = j.bytes_downloaded > 0
+        ? (j.total_bytes > 0 ? `${formatBytes(j.bytes_downloaded)} / ${formatBytes(j.total_bytes)}` : formatBytes(j.bytes_downloaded))
+        : "";
+      const eta = formatEta(j.eta_seconds);
+      if (spd) metrics.push(`<span class="ltr mono">${escapeHtml(spd)}</span>`);
+      if (dl) metrics.push(`<span class="ltr mono">${escapeHtml(dl)}</span>`);
+      if (eta) metrics.push(`<span>متبقي <span class="ltr mono">${escapeHtml(eta)}</span></span>`);
+      if (j.retries > 0) metrics.push(`<span>محاولات: <span class="mono">${j.retries}</span></span>`);
+      metricsEl.innerHTML = metrics.join('<span class="meta-sep">·</span>');
+    }
+
+    const vdl = state.videoDownloads[j.id] || null;
+    if (vdl && (vdl.status === "queued" || vdl.status === "downloading")) {
+      const vLbl = row.querySelector(".vdl-pct-label");
+      if (vLbl) {
+        const vpct = Math.max(0, Math.min(100, Number(vdl.progress || 0)));
+        vLbl.textContent = vdl.status === "queued" ? "MP4..." : `MP4 ${vpct.toFixed(0)}%`;
+      }
+    }
+  }
+
+  function renderJobRow(j, structSig = "") {
     const statusKey = j.status || "queued";
     const stageKey = STAGE_MAP[j.stage] ? j.stage : statusKey;
     const stInfo = STAGE_MAP[stageKey] || { label: stageKey, kind: "queued" };
@@ -2775,7 +2980,7 @@
       if (vdl && (vdl.status === "queued" || vdl.status === "downloading")) {
         const vpct = Math.max(0, Math.min(100, Number(vdl.progress || 0)));
         const label = vdl.status === "queued" ? "MP4..." : `MP4 ${vpct.toFixed(0)}%`;
-        videoBtn = `<button class="btn btn-subtle btn-sm btn-video-prog mono ltr" data-act="cancel_video" data-id="${escapeHtml(j.id)}" type="button" title="جاري تحميل الفيديو MP4 — اضغط لإيقاف التحميل">${ICONS.video}<span>${label}</span><span>×</span></button>`;
+        videoBtn = `<button class="btn btn-subtle btn-sm btn-video-prog mono ltr" data-act="cancel_video" data-id="${escapeHtml(j.id)}" type="button" title="جاري تحميل الفيديو MP4 — اضغط لإيقاف التحميل">${ICONS.video}<span class="vdl-pct-label">${label}</span><span>×</span></button>`;
       } else if (vdl && vdl.status === "done") {
         const sizeLabel = vdl.size_bytes ? ` (${formatBytes(vdl.size_bytes)})` : "";
         videoBtn = `<button class="btn btn-subtle btn-sm video-saved ltr" data-act="download_video" data-id="${escapeHtml(j.id)}" type="button" title="الفيديو MP4 محفوظ${sizeLabel} — اضغط لفتح مجلد Videos">${ICONS.video}<span>MP4 ✓</span></button>`;
@@ -2822,7 +3027,7 @@
     const showPct = isActive || statusKey === "paused";
 
     return `
-      <article class="job-row" data-job-id="${escapeHtml(j.id)}">
+      <article class="job-row" data-job-id="${escapeHtml(j.id)}" data-struct-sig="${escapeHtml(structSig || getJobStructSig(j))}">
         <div class="job-main">
           <div class="job-info">
             <div class="job-title-line">
@@ -2885,11 +3090,25 @@
     const items = Object.values(state.videoDownloads || {}).filter((v) => v && v.is_direct);
     if (!items.length) {
       sec.classList.add("hidden");
-      listEl.innerHTML = "";
+      if (listEl.children.length) listEl.innerHTML = "";
       return;
     }
     sec.classList.remove("hidden");
-    listEl.innerHTML = items.map((v) => {
+
+    const existingMap = new Map();
+    for (const child of Array.from(listEl.children)) {
+      const vid = child.getAttribute("data-vdl-id");
+      if (vid) existingMap.set(vid, child);
+    }
+    const keepIds = new Set(items.map((v) => v.job_id));
+    for (const [vid, el] of existingMap.entries()) {
+      if (!keepIds.has(vid)) {
+        el.remove();
+        existingMap.delete(vid);
+      }
+    }
+
+    items.forEach((v, idx) => {
       const pct = Math.max(0, Math.min(100, Number(v.progress || 0)));
       const isRun = v.status === "queued" || v.status === "downloading";
       const spd = isRun && v.speed_bps ? formatSpeed(v.speed_bps) : "";
@@ -2900,26 +3119,42 @@
       else if (v.status === "cancelled") stText = "تم إيقاف التحميل";
       else if (v.status === "error") stText = `فشل: ${v.error || "خطأ"}`;
 
-      const actionBtn = isRun
-        ? `<button class="btn btn-ghost btn-sm" data-vdl-cancel="${escapeHtml(v.job_id)}" type="button" title="إيقاف التحميل">${ICONS.cancel}<span>إيقاف</span></button>`
-        : (v.status === "done"
-            ? `<button class="btn btn-subtle btn-sm video-saved" data-vdl-open="${escapeHtml(v.videos_dir || "")}" type="button">${ICONS.folder}<span>فتح</span></button>`
-            : "");
-
-      return `
-        <div class="direct-video-row">
-          <div class="direct-video-info">
-            <div class="direct-video-name">${escapeHtml(v.title || v.filename || "Video")}</div>
-            <div class="direct-video-meta">
-              ${v.course_name ? `<span>${escapeHtml(v.course_name)}</span><span>·</span>` : ""}
-              <span class="mono ltr">${escapeHtml(stText)}</span>
+      const sig = `${v.status}|${v.error || ""}`;
+      let row = existingMap.get(v.job_id);
+      if (!row || row.getAttribute("data-vdl-sig") !== sig) {
+        const actionBtn = isRun
+          ? `<button class="btn btn-ghost btn-sm" data-vdl-cancel="${escapeHtml(v.job_id)}" type="button" title="إيقاف التحميل">${ICONS.cancel}<span>إيقاف</span></button>`
+          : (v.status === "done"
+              ? `<button class="btn btn-subtle btn-sm video-saved" data-vdl-open="${escapeHtml(v.videos_dir || "")}" type="button">${ICONS.folder}<span>فتح</span></button>`
+              : "");
+        const tmp = document.createElement("div");
+        tmp.innerHTML = `
+          <div class="direct-video-row" data-vdl-id="${escapeHtml(v.job_id)}" data-vdl-sig="${escapeHtml(sig)}">
+            <div class="direct-video-info">
+              <div class="direct-video-name">${escapeHtml(v.title || v.filename || "Video")}</div>
+              <div class="direct-video-meta">
+                ${v.course_name ? `<span>${escapeHtml(v.course_name)}</span><span>·</span>` : ""}
+                <span class="direct-video-status mono ltr">${escapeHtml(stText)}</span>
+              </div>
+              ${isRun ? `<div class="progress-track"><div class="progress-fill" style="width:${pct.toFixed(1)}%"></div></div>` : ""}
             </div>
-            ${isRun ? `<div class="progress-track"><div class="progress-fill" style="width:${pct.toFixed(1)}%"></div></div>` : ""}
+            <div>${actionBtn}</div>
           </div>
-          <div>${actionBtn}</div>
-        </div>
-      `;
-    }).join("");
+        `.trim();
+        const nextRow = tmp.firstElementChild;
+        if (row) row.replaceWith(nextRow);
+        row = nextRow;
+        existingMap.set(v.job_id, row);
+      } else {
+        const stEl = row.querySelector(".direct-video-status");
+        if (stEl) stEl.textContent = stText;
+        const fillEl = row.querySelector(".progress-fill");
+        if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+      }
+
+      const cur = listEl.children[idx];
+      if (cur !== row) listEl.insertBefore(row, cur || null);
+    });
   }
 
   let renderScheduled = false;
@@ -3047,11 +3282,64 @@
     bg.addEventListener("click", (e) => { if (e.target === bg) bg.classList.remove("open"); });
   });
 
+  // Clean In-App Confirmation Dialog (replaces jarring browser window.confirm)
+  let confirmResolver = null;
+  function closeConfirm(result) {
+    const modal = $("confirmModal");
+    if (modal) modal.classList.remove("open");
+    if (confirmResolver) {
+      const r = confirmResolver;
+      confirmResolver = null;
+      r(Boolean(result));
+    }
+  }
+  function askConfirm(title, message, okLabel = "تأكيد") {
+    return new Promise((resolve) => {
+      if (confirmResolver) closeConfirm(false);
+      confirmResolver = resolve;
+      $("confirmTitle").textContent = title;
+      $("confirmMessage").textContent = message;
+      $("confirmOkBtn").textContent = okLabel;
+      openModal("confirmModal");
+      setTimeout(() => $("confirmOkBtn").focus(), 20);
+    });
+  }
+  $("confirmOkBtn").addEventListener("click", () => closeConfirm(true));
+  $("confirmCancelBtn").addEventListener("click", () => closeConfirm(false));
+  $("confirmModal").addEventListener("click", (e) => {
+    if (e.target === $("confirmModal")) closeConfirm(false);
+  });
+
+  // Keyboard shortcuts: Esc closes modals, '/' focuses search, Ctrl+Enter submits URLs
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (confirmResolver) { closeConfirm(false); return; }
       document.querySelectorAll(".modal-backdrop.open, .sheet-backdrop.open").forEach((m) => m.classList.remove("open"));
       $("logPanel").classList.remove("open");
       $("toggleLogsBtn").setAttribute("aria-expanded", "false");
+      return;
+    }
+    if (e.key === "Enter" && confirmResolver) {
+      e.preventDefault();
+      closeConfirm(true);
+      return;
+    }
+    if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const tag = (document.activeElement && document.activeElement.tagName) || "";
+      if (!["INPUT", "TEXTAREA", "SELECT"].includes(tag)) {
+        const searchEl = $("queueSearch");
+        if (searchEl && !$("queueSection").classList.contains("hidden")) {
+          e.preventDefault();
+          searchEl.focus();
+        }
+      }
+    }
+  });
+
+  $("urlsInput").addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      $("enqueueForm").requestSubmit();
     }
   });
 
@@ -3173,7 +3461,8 @@
   async function confirmAndCancelVideo(dlId) {
     const item = state.videoDownloads[dlId];
     const name = (item && (item.title || item.filename)) ? item.title || item.filename : "الفيديو";
-    if (!window.confirm(`هل أنت متأكد من إيقاف تحميل "${name}"؟`)) return;
+    const ok = await askConfirm("إيقاف تحميل الفيديو", `هل أنت متأكد من إيقاف تحميل "${name}" وحذف الملف المؤقت؟`, "تأكيد الإيقاف");
+    if (!ok) return;
     try {
       const res = await api(`/api/video_downloads/${encodeURIComponent(dlId)}/cancel`, {
         method: "POST",
@@ -3375,11 +3664,16 @@
       } else if (act === "cancel") {
         const j = state.jobsById.get(id);
         const title = j ? cleanMediaTitle(j.title) : "هذه المحاضرة";
-        if (!window.confirm(`هل أنت متأكد من إيقاف وإلغاء "${title}"؟`)) return;
+        const ok = await askConfirm("إلغاء المحاضرة", `هل أنت متأكد من إيقاف وإلغاء "${title}"؟`, "تأكيد الإلغاء");
+        if (!ok) return;
         await api(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" });
       } else if (act === "cancel_video") {
         await confirmAndCancelVideo(id);
       } else if (act === "delete") {
+        const j = state.jobsById.get(id);
+        const title = j ? cleanMediaTitle(j.title) : "هذه المحاضرة";
+        const ok = await askConfirm("حذف المحاضرة من القائمة", `هل تريد حذف "${title}" من القائمة؟ (لن يتم حذف ملف التفريغ المحفوظ على جهازك).`, "حذف");
+        if (!ok) return;
         await api(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
         state.jobsById.delete(id);
         renderCourses();
@@ -3650,6 +3944,41 @@
     renderTranscriptBody();
   });
 
+  function getCompletedNavList() {
+    const list = [...state.jobsById.values()].filter((j) => {
+      if (j.status !== "done") return false;
+      if (state.courseFilter !== "all" && j.course_id !== state.courseFilter) return false;
+      return true;
+    });
+    list.sort((a, b) => (a.seq_num || 0) - (b.seq_num || 0));
+    return list;
+  }
+
+  function updateReaderNavButtons(jobId) {
+    const prevBtn = $("readerPrevBtn");
+    const nextBtn = $("readerNextBtn");
+    if (!prevBtn || !nextBtn) return;
+    if (!jobId) {
+      prevBtn.disabled = true;
+      nextBtn.disabled = true;
+      return;
+    }
+    const list = getCompletedNavList();
+    const idx = list.findIndex((j) => j.id === jobId);
+    prevBtn.disabled = idx <= 0;
+    nextBtn.disabled = idx < 0 || idx >= list.length - 1;
+  }
+
+  const readerScrollBox = $("readerScrollBox");
+  const readerScrollFill = $("readerScrollFill");
+  if (readerScrollBox && readerScrollFill) {
+    readerScrollBox.addEventListener("scroll", () => {
+      const maxScroll = readerScrollBox.scrollHeight - readerScrollBox.clientHeight;
+      const pct = maxScroll > 0 ? Math.min(100, (readerScrollBox.scrollTop / maxScroll) * 100) : 0;
+      readerScrollFill.style.width = `${pct.toFixed(1)}%`;
+    }, { passive: true });
+  }
+
   async function openTranscriptPreview(jobId) {
     const job = state.jobsById.get(jobId);
     const cleanTitle = cleanMediaTitle(job ? job.title : "معاينة التفريغ");
@@ -3658,11 +3987,15 @@
     $("transcriptSearch").value = "";
     $("searchMatchCount").textContent = "";
     $("transcriptContent").textContent = "جاري تحميل التفريغ...";
+    if (readerScrollBox) readerScrollBox.scrollTop = 0;
+    if (readerScrollFill) readerScrollFill.style.width = "0%";
+    updateReaderNavButtons(jobId);
     openModal("transcriptModal");
     try {
       const res = await api(`/api/jobs/${encodeURIComponent(jobId)}/transcript`);
       $("transcriptFilePath").textContent = res.path || res.filename || "";
       state.currentTranscript = {
+        jobId,
         title: res.title || cleanTitle,
         filename: res.filename || `${cleanTitle}.md`,
         content: res.content || "",
@@ -3674,6 +4007,57 @@
       $("transcriptContent").textContent = `تعذر قراءة الملف: ${err.message}`;
     }
   }
+
+  async function openCourseNotebookLM(courseId) {
+    const name = courseNameById(courseId) || "المادة";
+    $("transcriptTitle").textContent = `${name} — ملف NotebookLM الشامل`;
+    $("transcriptFilePath").textContent = "";
+    $("transcriptSearch").value = "";
+    $("searchMatchCount").textContent = "";
+    $("transcriptContent").textContent = "جاري تحميل ملف NotebookLM المجمّع...";
+    if (readerScrollBox) readerScrollBox.scrollTop = 0;
+    if (readerScrollFill) readerScrollFill.style.width = "0%";
+    updateReaderNavButtons(null);
+    openModal("transcriptModal");
+    try {
+      const res = await api(`/api/courses/${encodeURIComponent(courseId)}/notebooklm`);
+      $("transcriptTitle").textContent = res.title || `${name} — NotebookLM`;
+      $("transcriptFilePath").textContent = res.path || res.filename || "";
+      state.currentTranscript = {
+        jobId: null,
+        title: res.title || `${name}_NotebookLM`,
+        filename: res.filename || `000_Complete_${name}_NotebookLM.md`,
+        content: res.content || "",
+        rawMode: false,
+        query: ""
+      };
+      renderTranscriptBody();
+    } catch (err) {
+      $("transcriptContent").textContent = `تعذر فتح ملف NotebookLM: ${err.message}`;
+    }
+  }
+
+  $("readerPrevBtn").addEventListener("click", () => {
+    const curId = state.currentTranscript.jobId;
+    if (!curId) return;
+    const list = getCompletedNavList();
+    const idx = list.findIndex((j) => j.id === curId);
+    if (idx > 0) openTranscriptPreview(list[idx - 1].id);
+  });
+
+  $("readerNextBtn").addEventListener("click", () => {
+    const curId = state.currentTranscript.jobId;
+    if (!curId) return;
+    const list = getCompletedNavList();
+    const idx = list.findIndex((j) => j.id === curId);
+    if (idx >= 0 && idx < list.length - 1) openTranscriptPreview(list[idx + 1].id);
+  });
+
+  $("openNotebookLMBtn").addEventListener("click", () => {
+    if (state.courseFilter && state.courseFilter !== "all") {
+      openCourseNotebookLM(state.courseFilter);
+    }
+  });
 
   $("toggleRawBtn").addEventListener("click", () => {
     state.currentTranscript.rawMode = !state.currentTranscript.rawMode;
