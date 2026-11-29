@@ -154,9 +154,10 @@ def _parse_duration(raw: Any) -> float:
 
 
 def _run_ffmpeg(cmd: list[str], cancel_event: threading.Event | None = None) -> None:
-    """Run an ffmpeg command, polling cancel_event so long conversions can be aborted cleanly."""
+    """Run an ffmpeg command without pipe deadlocks, polling cancel_event cleanly."""
     proc = subprocess.Popen(
         cmd,
+        stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         text=True,
@@ -164,6 +165,26 @@ def _run_ffmpeg(cmd: list[str], cancel_event: threading.Event | None = None) -> 
         errors="replace",
         **_subprocess_kwargs(),
     )
+    stderr_chunks: list[str] = []
+
+    def _drain_stderr() -> None:
+        if not proc.stderr:
+            return
+        try:
+            total = 0
+            while True:
+                chunk = proc.stderr.read(4096)
+                if not chunk:
+                    break
+                if total < 32768:
+                    stderr_chunks.append(chunk)
+                    total += len(chunk)
+        except Exception:
+            pass
+
+    drainer = threading.Thread(target=_drain_stderr, daemon=True)
+    drainer.start()
+
     try:
         while proc.poll() is None:
             if cancel_event is not None and cancel_event.is_set():
@@ -178,7 +199,8 @@ def _run_ffmpeg(cmd: list[str], cancel_event: threading.Event | None = None) -> 
             except subprocess.TimeoutExpired:
                 continue
 
-        stderr_text = proc.stderr.read() if proc.stderr else ""
+        drainer.join(timeout=2.0)
+        stderr_text = "".join(stderr_chunks)
         if proc.returncode != 0:
             raise AudioProcessingError(
                 f"فشل تحويل الصوت عبر FFmpeg (code {proc.returncode}) / "

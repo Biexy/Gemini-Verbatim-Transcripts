@@ -426,8 +426,10 @@ def download_youtube_audio(
                 if attempt >= max_attempts:
                     break
 
-                # Rotate to next profile on general retries as well
-                if profile_index < last_profile_idx:
+                # On transient network/timeout errors, stay on audio-only profiles rather
+                # than prematurely falling back to the last-resort muxed MP4 video profile.
+                audio_only_max_idx = last_profile_idx - 1 if (mode != "strict_audio" and last_profile_idx > 0) else last_profile_idx
+                if profile_index < audio_only_max_idx:
                     profile_index += 1
 
                 delay = min(30.0, 2.0 * (2 ** min(attempt - 1, 4))) * random.uniform(0.5, 1.0)
