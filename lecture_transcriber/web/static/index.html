@@ -1513,6 +1513,98 @@
     border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
     background: color-mix(in srgb, var(--accent) 8%, transparent);
   }
+  .composer-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .composer-mode-seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: 9px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    gap: 2px;
+  }
+  .cmode-btn {
+    border: 0;
+    background: transparent;
+    color: var(--ink-muted);
+    font-family: inherit;
+    font-size: 0.74rem;
+    font-weight: 500;
+    padding: 5px 9px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: background-color 0.14s, color 0.14s;
+    white-space: nowrap;
+  }
+  .cmode-btn:hover { color: var(--ink); }
+  .cmode-btn.active {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  }
+  .direct-video-card {
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .direct-video-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .direct-video-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .direct-video-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .direct-video-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 12px;
+    border-radius: var(--radius-md);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-subtle);
+  }
+  .direct-video-info {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .direct-video-name {
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .direct-video-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.72rem;
+    color: var(--ink-muted);
+  }
 
   /* =========================================================
      CLEAN SETTINGS MODAL
@@ -1851,12 +1943,19 @@
           <input id="txtFileInput" type="file" accept=".txt,text/plain" style="display:none;" />
         </div>
 
-        <button id="enqueueBtn" class="btn btn-primary composer-cta" type="submit">
-          <span>ابدأ التفريغ</span>
-          <svg class="svg-ico sm" viewBox="0 0 24 24">
-            <path d="M19 12H5M11 18l-6-6 6-6"/>
-          </svg>
-        </button>
+        <div class="composer-actions">
+          <div class="composer-mode-seg" role="radiogroup" aria-label="وضع الإضافة">
+            <button type="button" class="cmode-btn active" data-cmode="transcribe">تفريغ</button>
+            <button type="button" class="cmode-btn" data-cmode="both">تفريغ + MP4</button>
+            <button type="button" class="cmode-btn" data-cmode="video_only">MP4 فقط</button>
+          </div>
+          <button id="enqueueBtn" class="btn btn-primary composer-cta" type="submit">
+            <span id="enqueueBtnLabel">ابدأ التفريغ</span>
+            <svg class="svg-ico sm" viewBox="0 0 24 24">
+              <path d="M19 12H5M11 18l-6-6 6-6"/>
+            </svg>
+          </button>
+        </div>
       </div>
     </form>
 
@@ -1946,6 +2045,21 @@
         </div>
       </div>
     </div>
+  </section>
+
+  <!-- DIRECT MP4 DOWNLOADS PANEL (shown only when MP4-only downloads are active/recent) -->
+  <section id="directVideoSection" class="bento-card direct-video-card hidden" aria-label="تحميلات الفيديو MP4">
+    <div class="direct-video-head">
+      <div class="direct-video-title">
+        <svg class="svg-ico sm" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="2"/><polygon points="22 7 16 12 22 17 22 7"/></svg>
+        <span>تحميلات الفيديو المباشرة (MP4)</span>
+      </div>
+      <div class="composer-actions">
+        <button id="openDirectVideosBtn" class="btn btn-subtle btn-sm" type="button">فتح مجلد Videos</button>
+        <button id="clearDirectVideosBtn" class="btn btn-ghost btn-sm" type="button">إخفاء المكتمل</button>
+      </div>
+    </div>
+    <div id="directVideoList" class="direct-video-list"></div>
   </section>
 
   <!-- COURSES STRIP (clickable tactile course chips, synced with #courseFilter) -->
@@ -2198,6 +2312,7 @@
     searchQuery: "",
     logs: [],
     videoDownloads: {},
+    composerMode: "transcribe",
     readerFontSize: 16,
     currentTranscript: { title: "", filename: "transcript.md", content: "", rawMode: false, query: "" }
   };
@@ -2660,7 +2775,7 @@
       if (vdl && (vdl.status === "queued" || vdl.status === "downloading")) {
         const vpct = Math.max(0, Math.min(100, Number(vdl.progress || 0)));
         const label = vdl.status === "queued" ? "MP4..." : `MP4 ${vpct.toFixed(0)}%`;
-        videoBtn = `<button class="btn btn-subtle btn-sm btn-video-prog mono ltr" data-act="download_video" data-id="${escapeHtml(j.id)}" type="button" title="جاري تحميل الفيديو MP4">${ICONS.video}<span>${label}</span></button>`;
+        videoBtn = `<button class="btn btn-subtle btn-sm btn-video-prog mono ltr" data-act="cancel_video" data-id="${escapeHtml(j.id)}" type="button" title="جاري تحميل الفيديو MP4 — اضغط لإيقاف التحميل">${ICONS.video}<span>${label}</span><span>×</span></button>`;
       } else if (vdl && vdl.status === "done") {
         const sizeLabel = vdl.size_bytes ? ` (${formatBytes(vdl.size_bytes)})` : "";
         videoBtn = `<button class="btn btn-subtle btn-sm video-saved ltr" data-act="download_video" data-id="${escapeHtml(j.id)}" type="button" title="الفيديو MP4 محفوظ${sizeLabel} — اضغط لفتح مجلد Videos">${ICONS.video}<span>MP4 ✓</span></button>`;
@@ -2756,10 +2871,55 @@
       }
       renderHeaderAndControls();
       renderCourses();
+      renderDirectVideos();
       renderStatsAndQueue();
     } catch (err) {
       toast(`تعذر جلب الحالة: ${err.message}`, "err");
     }
+  }
+
+  function renderDirectVideos() {
+    const sec = $("directVideoSection");
+    const listEl = $("directVideoList");
+    if (!sec || !listEl) return;
+    const items = Object.values(state.videoDownloads || {}).filter((v) => v && v.is_direct);
+    if (!items.length) {
+      sec.classList.add("hidden");
+      listEl.innerHTML = "";
+      return;
+    }
+    sec.classList.remove("hidden");
+    listEl.innerHTML = items.map((v) => {
+      const pct = Math.max(0, Math.min(100, Number(v.progress || 0)));
+      const isRun = v.status === "queued" || v.status === "downloading";
+      const spd = isRun && v.speed_bps ? formatSpeed(v.speed_bps) : "";
+      const sz = v.size_bytes ? formatBytes(v.size_bytes) : "";
+      let stText = "في الانتظار";
+      if (v.status === "downloading") stText = `جاري التحميل ${pct.toFixed(0)}%${spd ? " · " + spd : ""}`;
+      else if (v.status === "done") stText = `مكتمل ✓${sz ? " · " + sz : ""}`;
+      else if (v.status === "cancelled") stText = "تم إيقاف التحميل";
+      else if (v.status === "error") stText = `فشل: ${v.error || "خطأ"}`;
+
+      const actionBtn = isRun
+        ? `<button class="btn btn-ghost btn-sm" data-vdl-cancel="${escapeHtml(v.job_id)}" type="button" title="إيقاف التحميل">${ICONS.cancel}<span>إيقاف</span></button>`
+        : (v.status === "done"
+            ? `<button class="btn btn-subtle btn-sm video-saved" data-vdl-open="${escapeHtml(v.videos_dir || "")}" type="button">${ICONS.folder}<span>فتح</span></button>`
+            : "");
+
+      return `
+        <div class="direct-video-row">
+          <div class="direct-video-info">
+            <div class="direct-video-name">${escapeHtml(v.title || v.filename || "Video")}</div>
+            <div class="direct-video-meta">
+              ${v.course_name ? `<span>${escapeHtml(v.course_name)}</span><span>·</span>` : ""}
+              <span class="mono ltr">${escapeHtml(stText)}</span>
+            </div>
+            ${isRun ? `<div class="progress-track"><div class="progress-fill" style="width:${pct.toFixed(1)}%"></div></div>` : ""}
+          </div>
+          <div>${actionBtn}</div>
+        </div>
+      `;
+    }).join("");
   }
 
   let renderScheduled = false;
@@ -2770,6 +2930,7 @@
       renderScheduled = false;
       renderHeaderAndControls();
       renderCourses();
+      renderDirectVideos();
       renderStatsAndQueue();
     });
   }
@@ -2993,6 +3154,73 @@
     }
   });
 
+  // Composer Mode Selector (Transcribe / Transcribe + MP4 / MP4 Only)
+  const CMODE_LABELS = {
+    transcribe: "ابدأ التفريغ",
+    both: "تفريغ + MP4",
+    video_only: "تحميل MP4"
+  };
+  document.querySelectorAll(".cmode-btn[data-cmode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const m = btn.dataset.cmode;
+      state.composerMode = m;
+      document.querySelectorAll(".cmode-btn[data-cmode]").forEach((b) => b.classList.toggle("active", b.dataset.cmode === m));
+      const lbl = $("enqueueBtnLabel");
+      if (lbl) lbl.textContent = CMODE_LABELS[m] || "ابدأ التفريغ";
+    });
+  });
+
+  async function confirmAndCancelVideo(dlId) {
+    const item = state.videoDownloads[dlId];
+    const name = (item && (item.title || item.filename)) ? item.title || item.filename : "الفيديو";
+    if (!window.confirm(`هل أنت متأكد من إيقاف تحميل "${name}"؟`)) return;
+    try {
+      const res = await api(`/api/video_downloads/${encodeURIComponent(dlId)}/cancel`, {
+        method: "POST",
+        body: "{}"
+      });
+      if (res.video) state.videoDownloads[dlId] = res.video;
+      scheduleRender();
+      toast("تم إيقاف تحميل الفيديو", "warn");
+    } catch (err) {
+      toast(`تعذر إيقاف التحميل: ${err.message}`, "err");
+    }
+  }
+
+  $("directVideoList").addEventListener("click", async (e) => {
+    const cancelBtn = e.target.closest("button[data-vdl-cancel]");
+    if (cancelBtn) {
+      await confirmAndCancelVideo(cancelBtn.dataset.vdlCancel);
+      return;
+    }
+    const openBtn = e.target.closest("button[data-vdl-open]");
+    if (openBtn) {
+      try {
+        const vdir = openBtn.dataset.vdlOpen;
+        await api("/api/open_folder", { method: "POST", body: JSON.stringify(vdir ? { videos_dir: vdir } : {}) });
+      } catch (err) { toast(`تعذر فتح المجلد: ${err.message}`, "err"); }
+    }
+  });
+
+  $("openDirectVideosBtn").addEventListener("click", async () => {
+    const first = Object.values(state.videoDownloads || {}).find((v) => v && v.is_direct && v.videos_dir);
+    try {
+      await api("/api/open_folder", {
+        method: "POST",
+        body: JSON.stringify(first ? { videos_dir: first.videos_dir } : {})
+      });
+    } catch (err) { toast(`تعذر فتح المجلد: ${err.message}`, "err"); }
+  });
+
+  $("clearDirectVideosBtn").addEventListener("click", () => {
+    for (const [k, v] of Object.entries(state.videoDownloads || {})) {
+      if (v && v.is_direct && v.status !== "queued" && v.status !== "downloading") {
+        delete state.videoDownloads[k];
+      }
+    }
+    renderDirectVideos();
+  });
+
   // Enqueue Form
   $("enqueueForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -3000,14 +3228,42 @@
     const urls_text = $("urlsInput").value.trim();
     if (!course_name || !urls_text) return;
 
+    const mode = state.composerMode || "transcribe";
     const btn = $("enqueueBtn");
     const originalHtml = btn.innerHTML;
     btn.disabled = true;
-    btn.textContent = "جاري التحليل...";
+    btn.textContent = mode === "video_only" ? "جاري تحضير الفيديو..." : "جاري التحليل...";
     try {
+      if (mode === "video_only") {
+        const res = await api("/api/download_videos", {
+          method: "POST",
+          body: JSON.stringify({ course_name, urls_text })
+        });
+        for (const v of (res.videos || [])) {
+          if (v && v.job_id) state.videoDownloads[v.job_id] = v;
+        }
+        $("urlsInput").value = "";
+        updateUrlCounter();
+        renderDirectVideos();
+        const started = res.started || 0;
+        const existing = res.existing || 0;
+        if (started > 0) {
+          toast(`بدأ تحميل ${started} فيديو MP4 في مجلد Videos${existing ? ` (${existing} محفوظ مسبقاً)` : ""}`);
+        } else if (existing > 0) {
+          toast(`جميع الفيديوهات (${existing}) محفوظة مسبقاً في مجلد Videos`, "warn");
+        } else {
+          toast("لا توجد فيديوهات جديدة للتحميل", "warn");
+        }
+        return;
+      }
+
       const res = await api("/api/enqueue", {
         method: "POST",
-        body: JSON.stringify({ course_name, urls_text })
+        body: JSON.stringify({
+          course_name,
+          urls_text,
+          also_download_video: mode === "both"
+        })
       });
       const added = res.added ?? (res.jobs ? res.jobs.length : 0);
       const skipped = res.skipped ?? 0;
@@ -3117,7 +3373,12 @@
       } else if (act === "retry") {
         await api(`/api/jobs/${encodeURIComponent(id)}/retry`, { method: "POST", body: "{}" });
       } else if (act === "cancel") {
+        const j = state.jobsById.get(id);
+        const title = j ? cleanMediaTitle(j.title) : "هذه المحاضرة";
+        if (!window.confirm(`هل أنت متأكد من إيقاف وإلغاء "${title}"؟`)) return;
         await api(`/api/jobs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" });
+      } else if (act === "cancel_video") {
+        await confirmAndCancelVideo(id);
       } else if (act === "delete") {
         await api(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
         state.jobsById.delete(id);
