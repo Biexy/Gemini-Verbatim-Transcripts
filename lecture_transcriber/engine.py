@@ -18,6 +18,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import threading
 import time
 from collections import deque
@@ -28,6 +29,7 @@ from typing import Any, Callable, Iterable
 
 from lecture_transcriber.config import (
     MEDIA_EXTENSIONS,
+    VALID_TASK_MODES,
     AppConfig,
     ConfigManager,
     clean_filename,
@@ -45,6 +47,7 @@ from lecture_transcriber.downloader import (
     URLParseError,
     cleanup_audio_files,
     download_media,
+    download_video_media,
     expand_urls,
     merge_audio_chunks_to_mp3,
     prepare_audio_for_transcription,
@@ -64,6 +67,9 @@ from lecture_transcriber.transcriber import (
 
 # Minimum size (bytes) of an existing .md file to be considered already completed
 EXISTING_MD_MIN_BYTES = 1024
+# Minimum size (bytes) of an existing video file to be considered already completed
+EXISTING_VIDEO_MIN_BYTES = 50_000
+_VIDEO_EXTS: tuple[str, ...] = (".mp4", ".mkv", ".webm", ".mov", ".m4v")
 
 _LEADING_SEQ_RE = re.compile(r"^\d{1,4}[\s._\-]")
 
@@ -117,6 +123,74 @@ def _find_existing_completed_md(output_dir: str, seq_num: int, title: str) -> st
         if os.path.isfile(path) and os.path.getsize(path) > EXISTING_MD_MIN_BYTES:
             return path
     return None
+
+
+def _build_video_target(course_output_dir: str, seq_num: int, title: str) -> tuple[Path, str]:
+    """Return ``(videos_dir, stem)`` for a lecture's saved video file.
+
+    Uses ``<course_output_dir>/Videos`` and ``{seq:03d}_{clean_title}`` (stripping any
+    trailing media extension from the title).
+    """
+    videos_dir = Path(course_output_dir) / "Videos"
+    clean_title = strip_media_extension(title or "")
+    raw_title = (clean_title or f"Lecture_{seq_num:03d}").strip()
+    safe_title = clean_filename(raw_title, max_length=100)
+    stem = f"{seq_num:03d}_{safe_title}" if seq_num > 0 else safe_title
+    return videos_dir, stem
+
+
+def _find_existing_video(
+    course_output_dir: str,
+    seq_num: int,
+    title: str,
+    stored_video_path: str = "",
+) -> Path | None:
+    """Return path if an already-completed (>50KB) video file exists on disk."""
+    if stored_video_path:
+        p = Path(stored_video_path)
+        try:
+            if p.is_file() and p.stat().st_size > EXISTING_VIDEO_MIN_BYTES:
+                return p
+        except OSError:
+            pass
+
+    videos_dir, stem = _build_video_target(course_output_dir, seq_num, title)
+    if not videos_dir.is_dir():
+        return None
+    for ext in _VIDEO_EXTS:
+        candidate = videos_dir / f"{stem}{ext}"
+        try:
+            if candidate.is_file() and candidate.stat().st_size > EXISTING_VIDEO_MIN_BYTES:
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _cleanup_video_tmp_artifacts(videos_dir: Path, source_id: str) -> None:
+    """Remove partial/temp download files for ``source_id`` in ``videos_dir/_tmp``."""
+    tmp_dir = videos_dir / "_tmp"
+    if not tmp_dir.is_dir():
+        return
+    prefix = clean_filename(source_id or "", max_length=80)
+    raw_prefix = str(source_id or "")
+    try:
+        for entry in tmp_dir.iterdir():
+            if not entry.is_file():
+                continue
+            name = entry.name
+            if (prefix and name.startswith(prefix)) or (raw_prefix and name.startswith(raw_prefix)):
+                try:
+                    entry.unlink()
+                except OSError:
+                    pass
+        if not any(tmp_dir.iterdir()):
+            try:
+                tmp_dir.rmdir()
+            except OSError:
+                pass
+    except OSError:
+        pass
 
 
 def _parse_stored_chunks(audio_path_field: str) -> list[dict[str, Any]]:
@@ -179,6 +253,7 @@ class TranscriptionEngine:
         transcriber_factory: Callable[[AppConfig], Any] | None = None,
         network_monitor: NetworkStatusMonitor | None = None,
         download_fn: Callable[..., str] | None = None,
+        download_video_fn: Callable[..., str] | None = None,
         prepare_audio_fn: Callable[..., list[dict[str, Any]]] | None = None,
         expand_urls_fn: Callable[..., list[ParsedMediaItem]] | None = None,
         network_check_interval: float = 5.0,
@@ -188,6 +263,7 @@ class TranscriptionEngine:
 
         self._transcriber_factory = transcriber_factory
         self._download_fn = download_fn
+        self._download_video_fn = download_video_fn
         self._prepare_audio_fn = prepare_audio_fn
         self._expand_urls_fn = expand_urls_fn
 
@@ -216,6 +292,7 @@ class TranscriptionEngine:
         # Per-job pause & cancel events
         self._pause_events: dict[str, threading.Event] = {}
         self._cancel_events: dict[str, threading.Event] = {}
+        self._video_cancel_events: dict[str, threading.Event] = {}
 
         # Pub-sub event subscribers (queues and/or callbacks)
         self._sub_lock = threading.RLock()
@@ -326,6 +403,24 @@ class TranscriptionEngine:
                 cancel_ev = threading.Event()
                 self._cancel_events[job_id] = cancel_ev
             return pause_ev, cancel_ev
+
+    def _get_video_cancel_event(self, job_id: str) -> threading.Event:
+        with self._lock:
+            vc_ev = self._video_cancel_events.get(job_id)
+            if vc_ev is None:
+                vc_ev = threading.Event()
+                self._video_cancel_events[job_id] = vc_ev
+            return vc_ev
+
+    def _course_output_dir_for_job(self, job: dict[str, Any], cfg: AppConfig) -> tuple[str, str]:
+        course = self.db.get_course(job["course_id"])
+        course_name = course["name"] if course else "General"
+        course_output_dir = (
+            course["output_dir"]
+            if course
+            else os.path.join(cfg.output_base_dir, clean_filename(course_name))
+        )
+        return course_name, course_output_dir
 
     def _get_course_lock(self, course_id: str) -> threading.Lock:
         with self._lock:
@@ -523,11 +618,19 @@ class TranscriptionEngine:
         *,
         fetch_metadata: bool = True,
         include_playlist: bool = False,
+        task_mode: str = "transcribe",
     ) -> dict[str, Any]:
-        """Expand YouTube/Drive URLs, skip completed/duplicate items, enqueue into SQLite, and wake dispatcher."""
+        """Expand YouTube/Drive URLs, handle per-job ``task_mode``, enqueue into SQLite, and wake dispatcher."""
         clean_course_name = (course_name or "").strip()
         if not clean_course_name:
             raise ValueError("course_name must not be empty")
+
+        raw_task_mode = str(task_mode or "transcribe").strip().lower()
+        if raw_task_mode not in VALID_TASK_MODES:
+            raise ValueError(
+                f"Invalid task_mode: {task_mode!r}. Expected one of {VALID_TASK_MODES}"
+            )
+        clean_task_mode = raw_task_mode
 
         if isinstance(urls, str):
             url_list = [line.strip() for line in urls.splitlines() if line.strip() and not line.strip().startswith("#")]
@@ -585,6 +688,7 @@ class TranscriptionEngine:
         next_seq = max((int(j.get("seq_num") or 0) for j in existing_jobs), default=0)
 
         added_jobs: list[dict[str, Any]] = []
+        upgraded_jobs: list[dict[str, Any]] = []
         skipped_existing = 0
         skipped_duplicates = 0
 
@@ -592,6 +696,76 @@ class TranscriptionEngine:
             # 1. Check duplicate job already in DB for this course
             existing = self.db.find_job_by_source(course["id"], item.source_type, item.source_id)
             if existing is not None and existing["status"] not in ("cancelled",):
+                existing_mode = existing.get("task_mode") or "transcribe"
+                if existing["status"] == "done":
+                    if clean_task_mode in ("video_only", "transcribe_video"):
+                        # If existing job was video_only (no transcript yet) and user asks for transcribe_video,
+                        # upgrade it to transcribe_video and re-queue so Stage 1 extracts audio locally!
+                        if existing_mode == "video_only" and clean_task_mode == "transcribe_video":
+                            existing_seq = int(existing.get("seq_num") or 1)
+                            completed_md = _find_existing_completed_md(
+                                course_output_dir, existing_seq, existing["title"]
+                            )
+                            if completed_md is None:
+                                target_md_up = _build_output_path(
+                                    course_output_dir, existing_seq, existing["title"]
+                                )
+                                pause_ev, cancel_ev = self._get_control_events(existing["id"])
+                                pause_ev.clear()
+                                cancel_ev.clear()
+                                self._get_video_cancel_event(existing["id"]).clear()
+                                up = self.db.update_job(
+                                    existing["id"],
+                                    task_mode="transcribe_video",
+                                    status="queued",
+                                    stage="queued",
+                                    progress=0.0,
+                                    output_path=target_md_up,
+                                    error_message="",
+                                )
+                                if up is not None:
+                                    upgraded_jobs.append(up)
+                                    self._emit_job(up)
+                                continue
+                        # Otherwise existing done job has transcript (or video_only + video_only):
+                        # trigger on-demand video download if video is missing!
+                        vres = self.request_video_download(existing["id"])
+                        if vres.get("started") and vres.get("job"):
+                            upgraded_jobs.append(vres["job"])
+                        else:
+                            skipped_duplicates += 1
+                        continue
+                    elif clean_task_mode == "transcribe" and existing_mode == "video_only":
+                        # User previously downloaded video_only and now wants to transcribe it:
+                        # reuse local MP4 without re-downloading!
+                        existing_seq = int(existing.get("seq_num") or 1)
+                        completed_md = _find_existing_completed_md(
+                            course_output_dir, existing_seq, existing["title"]
+                        )
+                        if completed_md is not None:
+                            skipped_existing += 1
+                            continue
+                        target_md_up = _build_output_path(
+                            course_output_dir, existing_seq, existing["title"]
+                        )
+                        pause_ev, cancel_ev = self._get_control_events(existing["id"])
+                        pause_ev.clear()
+                        cancel_ev.clear()
+                        self._get_video_cancel_event(existing["id"]).clear()
+                        up = self.db.update_job(
+                            existing["id"],
+                            task_mode="transcribe_video",
+                            status="queued",
+                            stage="queued",
+                            progress=0.0,
+                            output_path=target_md_up,
+                            error_message="",
+                        )
+                        if up is not None:
+                            upgraded_jobs.append(up)
+                            self._emit_job(up)
+                        continue
+
                 skipped_duplicates += 1
                 continue
 
@@ -599,49 +773,156 @@ class TranscriptionEngine:
             seq_num = next_seq
             target_md = _build_output_path(course_output_dir, seq_num, item.title)
 
-            # 2. Skip if an already-completed .md file (>1KB) already exists on disk
-            completed_path = _find_existing_completed_md(course_output_dir, seq_num, item.title)
-            if completed_path is not None:
-                skipped_existing += 1
-                self._emit_log(
-                    f"تخطي '{item.title}' — ملف التفريغ مكتمل مسبقاً ({os.path.basename(completed_path)}).",
-                    "info",
+            # 2. Check already-completed files on disk according to task_mode
+            if clean_task_mode == "video_only":
+                existing_vid = _find_existing_video(course_output_dir, seq_num, item.title)
+                if existing_vid is not None:
+                    skipped_existing += 1
+                    self._emit_log(
+                        f"تخطي '{item.title}' — ملف الفيديو محمّل مسبقاً ({existing_vid.name}).",
+                        "info",
+                    )
+                    continue
+                job = self.db.add_job(
+                    course_id=course["id"],
+                    source_type=item.source_type,
+                    url=item.url,
+                    source_id=item.source_id,
+                    title=item.title,
+                    seq_num=seq_num,
+                    status="queued",
+                    stage="queued",
+                    output_path="",
+                    task_mode="video_only",
+                    video_status="queued",
                 )
-                continue
+            elif clean_task_mode == "transcribe_video":
+                completed_md = _find_existing_completed_md(course_output_dir, seq_num, item.title)
+                existing_vid = _find_existing_video(course_output_dir, seq_num, item.title)
+                if completed_md is not None and existing_vid is not None:
+                    skipped_existing += 1
+                    self._emit_log(
+                        f"تخطي '{item.title}' — التفريغ والفيديو مكتملان مسبقاً.",
+                        "info",
+                    )
+                    continue
+                if completed_md is not None and existing_vid is None:
+                    # Transcript already exists on disk — only download the MP4 once
+                    job = self.db.add_job(
+                        course_id=course["id"],
+                        source_type=item.source_type,
+                        url=item.url,
+                        source_id=item.source_id,
+                        title=item.title,
+                        seq_num=seq_num,
+                        status="done",
+                        stage="done",
+                        progress=100.0,
+                        output_path=completed_md,
+                        task_mode="transcribe_video",
+                        video_status="queued",
+                    )
+                elif existing_vid is not None and completed_md is None:
+                    # Video already exists on disk — skip internet download and extract audio locally
+                    job = self.db.add_job(
+                        course_id=course["id"],
+                        source_type=item.source_type,
+                        url=item.url,
+                        source_id=item.source_id,
+                        title=item.title,
+                        seq_num=seq_num,
+                        status="queued",
+                        stage="queued",
+                        output_path=target_md,
+                        task_mode="transcribe_video",
+                        video_path=str(existing_vid),
+                        video_status="done",
+                        video_size_bytes=existing_vid.stat().st_size,
+                    )
+                else:
+                    job = self.db.add_job(
+                        course_id=course["id"],
+                        source_type=item.source_type,
+                        url=item.url,
+                        source_id=item.source_id,
+                        title=item.title,
+                        seq_num=seq_num,
+                        status="queued",
+                        stage="queued",
+                        output_path=target_md,
+                        task_mode="transcribe_video",
+                        video_status="queued",
+                    )
+            else:
+                # task_mode == "transcribe" (default audio-only path)
+                completed_path = _find_existing_completed_md(course_output_dir, seq_num, item.title)
+                if completed_path is not None:
+                    skipped_existing += 1
+                    self._emit_log(
+                        f"تخطي '{item.title}' — ملف التفريغ مكتمل مسبقاً ({os.path.basename(completed_path)}).",
+                        "info",
+                    )
+                    continue
+                job = self.db.add_job(
+                    course_id=course["id"],
+                    source_type=item.source_type,
+                    url=item.url,
+                    source_id=item.source_id,
+                    title=item.title,
+                    seq_num=seq_num,
+                    status="queued",
+                    stage="queued",
+                    output_path=target_md,
+                    task_mode="transcribe",
+                    video_status="",
+                )
 
-            job = self.db.add_job(
-                course_id=course["id"],
-                source_type=item.source_type,
-                url=item.url,
-                source_id=item.source_id,
-                title=item.title,
-                seq_num=seq_num,
-                status="queued",
-                stage="queued",
-                output_path=target_md,
-            )
             added_jobs.append(job)
             self._emit_job(job)
 
-        if added_jobs:
-            self._emit_log(
-                f"تمت إضافة {len(added_jobs)} محاضرة إلى مادة '{clean_course_name}'.",
-                "info",
-            )
+        if added_jobs or upgraded_jobs:
+            if added_jobs:
+                self._emit_log(
+                    f"تمت إضافة {len(added_jobs)} محاضرة إلى مادة '{clean_course_name}'.",
+                    "info",
+                )
             self._wake_event.set()
 
         total_skipped = skipped_existing + skipped_duplicates
+        video_started_count = sum(
+            1 for j in added_jobs if j.get("video_status") == "queued"
+        ) + sum(1 for j in upgraded_jobs if j.get("video_status") == "queued")
         return {
             "course": course,
+            "task_mode": clean_task_mode,
             "added": len(added_jobs),
+            "upgraded": len(upgraded_jobs),
             "skipped": total_skipped,
             "skipped_existing": skipped_existing,
             "skipped_duplicates": skipped_duplicates,
             "jobs": added_jobs,
+            "upgraded_jobs": upgraded_jobs,
             "job_ids": [j["id"] for j in added_jobs],
+            "video_downloads_started": video_started_count,
             "total_expanded": len(items),
             "errors": errors,
         }
+
+    def _pause_job_state(self, job_id: str) -> dict[str, Any] | None:
+        """Persist paused status and clear any active video_status ('queued'/'downloading')."""
+        updated = self.db.pause_job(job_id)
+        if (
+            updated is not None
+            and updated.get("status") == "paused"
+            and updated.get("video_status") in ("queued", "downloading")
+        ):
+            updated = self.db.update_job(job_id, video_status="")
+            self._emit(
+                "video_download",
+                {"job_id": job_id, "status": "", "progress": 0.0, "speed_bps": 0.0},
+            )
+        self._emit_job(updated)
+        return updated
 
     def pause_job(self, job_id: str) -> dict[str, Any] | None:
         """Pause a queued or active job (preserves `.part` / converted chunk files)."""
@@ -654,8 +935,7 @@ class TranscriptionEngine:
                 self._ready_ids.discard(job_id)
                 self._ready_queue = deque(item for item in self._ready_queue if item[0] != job_id)
 
-        updated = self.db.pause_job(job_id)
-        self._emit_job(updated)
+        updated = self._pause_job_state(job_id)
         if updated:
             self._emit_log(f"تم إيقاف المهمة مؤقتاً: {updated['title']}", "info", job_id=job_id)
         return updated
@@ -665,8 +945,15 @@ class TranscriptionEngine:
         pause_ev, cancel_ev = self._get_control_events(job_id)
         pause_ev.clear()
         cancel_ev.clear()
+        self._get_video_cancel_event(job_id).clear()
 
         updated = self.db.resume_job(job_id)
+        if (
+            updated is not None
+            and updated.get("task_mode") in ("transcribe_video", "video_only")
+            and updated.get("video_status") != "done"
+        ):
+            updated = self.db.update_job(job_id, video_status="queued")
         self._emit_job(updated)
         if updated:
             self._emit_log(f"تم استئناف المهمة: {updated['title']}", "info", job_id=job_id)
@@ -674,10 +961,11 @@ class TranscriptionEngine:
         return updated
 
     def cancel_job(self, job_id: str) -> dict[str, Any] | None:
-        """Cancel a job and clean up its temporary audio files."""
+        """Cancel a job and clean up its temporary audio/video files."""
         pause_ev, cancel_ev = self._get_control_events(job_id)
         pause_ev.clear()
         cancel_ev.set()
+        self._get_video_cancel_event(job_id).set()
 
         with self._lock:
             if job_id in self._ready_ids:
@@ -693,8 +981,23 @@ class TranscriptionEngine:
             cfg = self.config_manager.get()
             stored_chunks = chunks or _parse_stored_chunks(job_before.get("audio_path", ""))
             _cleanup_job_temp_artifacts(cfg.temp_dir, job_before.get("source_id", ""), stored_chunks)
+            _, course_dir = self._course_output_dir_for_job(job_before, cfg)
+            videos_dir, _ = _build_video_target(
+                course_dir, int(job_before.get("seq_num") or 0), job_before.get("title", "")
+            )
+            _cleanup_video_tmp_artifacts(videos_dir, job_before.get("source_id", ""))
+            patch: dict[str, Any] = {}
             if updated is not None and updated.get("audio_path"):
-                updated = self.db.update_job(job_id, audio_path="")
+                patch["audio_path"] = ""
+            if (
+                updated is not None
+                and updated.get("video_status") in ("queued", "downloading")
+            ):
+                patch["video_status"] = "cancelled"
+            if patch:
+                updated = self.db.update_job(job_id, **patch)
+        elif updated is not None and updated.get("video_status") in ("queued", "downloading"):
+            updated = self.db.update_job(job_id, video_status="cancelled")
 
         self._emit_job(updated)
         if updated:
@@ -706,8 +1009,15 @@ class TranscriptionEngine:
         pause_ev, cancel_ev = self._get_control_events(job_id)
         pause_ev.clear()
         cancel_ev.clear()
+        self._get_video_cancel_event(job_id).clear()
 
         updated = self.db.retry_job(job_id)
+        if (
+            updated is not None
+            and updated.get("task_mode") in ("transcribe_video", "video_only")
+            and updated.get("video_status") != "done"
+        ):
+            updated = self.db.update_job(job_id, video_status="queued")
         self._emit_job(updated)
         if updated:
             self._emit_log(f"إعادة محاولة المهمة: {updated['title']}", "info", job_id=job_id)
@@ -723,6 +1033,8 @@ class TranscriptionEngine:
         if job["status"] not in ("done", "cancelled"):
             self.cancel_job(job_id)
         else:
+            if job.get("video_status") in ("queued", "downloading"):
+                self._get_video_cancel_event(job_id).set()
             cfg = self.config_manager.get()
             with self._lock:
                 chunks = self._job_chunks.pop(job_id, None)
@@ -734,11 +1046,218 @@ class TranscriptionEngine:
         with self._lock:
             self._pause_events.pop(job_id, None)
             self._cancel_events.pop(job_id, None)
+            self._video_cancel_events.pop(job_id, None)
             self._job_chunks.pop(job_id, None)
 
         if deleted:
             self._emit("job_deleted", {"job_id": job_id})
         return deleted
+
+    def request_video_download(self, job_id: str) -> dict[str, Any]:
+        """Request an MP4 download for a job (idempotent, persisted in SQLite, uses unified Stage 1 pool)."""
+        job = self.db.get_job(job_id)
+        if job is None:
+            return {
+                "ok": False,
+                "found": False,
+                "already_exists": False,
+                "already_running": False,
+                "started": False,
+                "job_id": job_id,
+                "error": "Job not found",
+            }
+
+        cfg = self.config_manager.get()
+        _, course_output_dir = self._course_output_dir_for_job(job, cfg)
+        existing_vid = _find_existing_video(
+            course_output_dir,
+            int(job.get("seq_num") or 0),
+            job.get("title", ""),
+            job.get("video_path", ""),
+        )
+        if existing_vid is not None:
+            size_bytes = existing_vid.stat().st_size
+            updated = self.db.update_job(
+                job_id,
+                video_path=str(existing_vid),
+                video_status="done",
+                video_size_bytes=size_bytes,
+            )
+            self._emit_job(updated)
+            self._emit(
+                "video_download",
+                {
+                    "job_id": job_id,
+                    "status": "done",
+                    "progress": 100.0,
+                    "speed_bps": 0.0,
+                    "path": str(existing_vid),
+                    "filename": existing_vid.name,
+                    "size_bytes": size_bytes,
+                },
+            )
+            return {
+                "ok": True,
+                "already_exists": True,
+                "already_running": False,
+                "started": False,
+                "job_id": job_id,
+                "video_path": str(existing_vid),
+                "video_status": "done",
+                "video_size_bytes": size_bytes,
+                "job": updated,
+            }
+
+        with self._lock:
+            is_downloading_video = (
+                job.get("video_status") in ("queued", "downloading")
+                or (
+                    job_id in self._active_download_ids
+                    and job.get("task_mode") in ("transcribe_video", "video_only")
+                )
+            )
+        if is_downloading_video:
+            if job.get("video_status") == "queued":
+                self._wake_event.set()
+            return {
+                "ok": True,
+                "already_exists": False,
+                "already_running": True,
+                "started": False,
+                "job_id": job_id,
+                "video_path": job.get("video_path", ""),
+                "video_status": job.get("video_status", "queued"),
+                "video_size_bytes": int(job.get("video_size_bytes") or 0),
+                "job": job,
+            }
+
+        # Clear any stale video cancel signal before queuing
+        self._get_video_cancel_event(job_id).clear()
+        pause_ev, cancel_ev = self._get_control_events(job_id)
+
+        patch: dict[str, Any] = {"video_status": "queued"}
+        if job["status"] == "done":
+            # Keep completed transcript completely intact!
+            pass
+        elif job["status"] == "queued" and (job.get("task_mode") or "transcribe") == "transcribe":
+            # Upgrade queued audio-only job to single-download transcribe_video!
+            patch["task_mode"] = "transcribe_video"
+        elif (job.get("task_mode") or "transcribe") == "video_only" and job["status"] in (
+            "failed",
+            "cancelled",
+            "paused",
+        ):
+            pause_ev.clear()
+            cancel_ev.clear()
+            patch.update(
+                status="queued",
+                stage="queued",
+                retries=0,
+                error_message="",
+                speed_bps=0.0,
+                eta_seconds=None,
+            )
+
+        updated = self.db.update_job(job_id, **patch)
+        self._emit_job(updated)
+        self._emit(
+            "video_download",
+            {
+                "job_id": job_id,
+                "status": "queued",
+                "progress": 0.0,
+                "speed_bps": 0.0,
+                "path": "",
+                "size_bytes": 0,
+            },
+        )
+        self._emit_log(
+            f"تمت جدولة تحميل الفيديو: {(updated or job).get('title', job_id)}",
+            "info",
+            job_id=job_id,
+        )
+        self._wake_event.set()
+        return {
+            "ok": True,
+            "already_exists": False,
+            "already_running": False,
+            "started": True,
+            "job_id": job_id,
+            "video_path": (updated or job).get("video_path", ""),
+            "video_status": (updated or job).get("video_status", "queued"),
+            "video_size_bytes": int((updated or job).get("video_size_bytes") or 0),
+            "job": updated,
+        }
+
+    def cancel_video_download(self, job_id: str) -> dict[str, Any]:
+        """Cancel an in-flight or queued video download without losing an already-completed transcript."""
+        job = self.db.get_job(job_id)
+        if job is None:
+            return {
+                "ok": False,
+                "found": False,
+                "cancelled": False,
+                "job_id": job_id,
+                "error": "Job not found",
+            }
+
+        video_cancel_ev = self._get_video_cancel_event(job_id)
+        video_cancel_ev.set()
+        pause_ev, cancel_ev = self._get_control_events(job_id)
+
+        task_mode = job.get("task_mode") or "transcribe"
+        if job["status"] != "done" and task_mode == "video_only":
+            pause_ev.clear()
+            cancel_ev.set()
+
+        with self._lock:
+            is_active_dl = job_id in self._active_download_ids
+
+        cfg = self.config_manager.get()
+        _, course_output_dir = self._course_output_dir_for_job(job, cfg)
+        videos_dir, _ = _build_video_target(
+            course_output_dir, int(job.get("seq_num") or 0), job.get("title", "")
+        )
+        if not is_active_dl:
+            _cleanup_video_tmp_artifacts(videos_dir, job.get("source_id", ""))
+
+        patch: dict[str, Any] = {"speed_bps": 0.0, "eta_seconds": None}
+        if job.get("video_status") != "done":
+            patch["video_status"] = "cancelled"
+
+        if job["status"] == "done":
+            # Explicitly preserve completed .md transcript & status='done'!
+            updated = self.db.update_job(job_id, **patch)
+        elif task_mode == "video_only":
+            patch.update(status="cancelled", stage="cancelled")
+            updated = self.db.update_job(job_id, **patch)
+        else:
+            updated = self.db.update_job(job_id, **patch)
+
+        self._emit_job(updated)
+        self._emit(
+            "video_download",
+            {
+                "job_id": job_id,
+                "status": (updated or job).get("video_status", "cancelled"),
+                "progress": 0.0,
+                "speed_bps": 0.0,
+                "path": (updated or job).get("video_path", ""),
+                "size_bytes": int((updated or job).get("video_size_bytes") or 0),
+            },
+        )
+        self._emit_log(
+            f"تم إلغاء تحميل الفيديو: {(updated or job).get('title', job_id)}",
+            "warning",
+            job_id=job_id,
+        )
+        return {
+            "ok": True,
+            "cancelled": True,
+            "job_id": job_id,
+            "video_status": (updated or job).get("video_status", "cancelled"),
+            "job": updated,
+        }
 
     def pause_all(self) -> dict[str, Any]:
         """Pause all queued and active jobs."""
@@ -819,18 +1338,32 @@ class TranscriptionEngine:
             if job_item is not None and tr_exec is not None:
                 tr_exec.submit(self._run_transcribe_stage, job_item[0], job_item[1])
 
-        # 2. Dispatch queued jobs into Stage 1 (Download + Convert Pool)
+        # 2. Dispatch queued jobs & on-demand video upgrades into Stage 1 (Unified Download Pool)
         with self._lock:
             dl_slots = max_dl - len(self._active_download_ids)
             if self._stop_event.is_set() or self._download_executor is None or dl_slots <= 0:
                 return
 
         queued_jobs = self.db.list_jobs(status="queued")
-        for job in queued_jobs:
+        video_upgrade_jobs = self.db.list_jobs(status="done", video_status="queued")
+        seen_stage1_ids: set[str] = set()
+        stage1_candidates: list[dict[str, Any]] = []
+        for candidate in (*queued_jobs, *video_upgrade_jobs):
+            cid = candidate["id"]
+            if cid not in seen_stage1_ids:
+                seen_stage1_ids.add(cid)
+                stage1_candidates.append(candidate)
+
+        for job in stage1_candidates:
             if dl_slots <= 0 or self._stop_event.is_set() or not self._online:
                 break
 
             job_id = job["id"]
+            is_video_upgrade = (
+                job["status"] == "done" and job.get("video_status") == "queued"
+            )
+            task_mode = job.get("task_mode") or "transcribe"
+
             with self._lock:
                 if (
                     job_id in self._active_download_ids
@@ -840,19 +1373,29 @@ class TranscriptionEngine:
                     continue
 
                 pause_ev, cancel_ev = self._get_control_events(job_id)
-                if pause_ev.is_set() or cancel_ev.is_set():
-                    continue
+                video_cancel_ev = self._get_video_cancel_event(job_id)
+                if is_video_upgrade:
+                    if video_cancel_ev.is_set():
+                        continue
+                else:
+                    if pause_ev.is_set() or cancel_ev.is_set():
+                        continue
 
-                # Check if chunks are already prepared on disk (e.g., resumed after pause during transcription)
-                existing_chunks = self._job_chunks.get(job_id) or _parse_stored_chunks(
-                    job.get("audio_path", "")
-                )
-                if existing_chunks:
-                    self._job_chunks[job_id] = existing_chunks
-                    self._ready_ids.add(job_id)
-                    self._ready_queue.append((job_id, existing_chunks))
-                    self._wake_event.set()
-                    continue
+                    # Check if chunks are already prepared on disk (e.g., resumed after pause during transcription)
+                    can_skip_to_stage2 = (
+                        task_mode == "transcribe"
+                        or (task_mode == "transcribe_video" and job.get("video_status") == "done")
+                    )
+                    if can_skip_to_stage2:
+                        existing_chunks = self._job_chunks.get(job_id) or _parse_stored_chunks(
+                            job.get("audio_path", "")
+                        )
+                        if existing_chunks:
+                            self._job_chunks[job_id] = existing_chunks
+                            self._ready_ids.add(job_id)
+                            self._ready_queue.append((job_id, existing_chunks))
+                            self._wake_event.set()
+                            continue
 
                 if self._download_executor is None:
                     break
@@ -863,62 +1406,46 @@ class TranscriptionEngine:
             dl_exec.submit(self._run_download_stage, job_id)
 
     def _run_download_stage(self, job_id: str) -> None:
-        """Stage 1: Download audio (with `.part` resume) and convert/split via FFmpeg."""
+        """Stage 1: Unified single-download pipeline for audio-only, transcribe+video, video-only, and on-demand MP4."""
         raw_path: str | None = None
+        videos_dir: Path | None = None
         chunks: list[dict[str, Any]] | None = None
         cfg = self.config_manager.get()
         pause_ev, cancel_ev = self._get_control_events(job_id)
+        video_cancel_ev = self._get_video_cancel_event(job_id)
+        is_video_upgrade = False
+        task_mode = "transcribe"
 
         try:
             job = self.db.get_job(job_id)
-            if job is None or job["status"] in ("paused", "cancelled", "done"):
-                return
-            if cancel_ev.is_set():
-                return
-            if pause_ev.is_set():
+            if job is None:
                 return
 
-            os.makedirs(cfg.temp_dir, exist_ok=True)
-            updated = self.db.update_job(
-                job_id,
-                status="downloading",
-                stage="downloading",
-                progress=0.0,
-                speed_bps=0.0,
-                eta_seconds=None,
-                error_message="",
+            task_mode = job.get("task_mode") or "transcribe"
+            is_video_upgrade = (
+                job["status"] == "done" and job.get("video_status") == "queued"
             )
-            self._emit_job(updated)
-            self._emit_log(f"بدء التحميل: {job['title']}", "info", job_id=job_id)
+            needs_video = (
+                task_mode in ("transcribe_video", "video_only")
+                or job.get("video_status") == "queued"
+            )
+
+            if is_video_upgrade:
+                if video_cancel_ev.is_set():
+                    return
+                pause_ev.clear()
+            else:
+                if job["status"] in ("paused", "cancelled", "done"):
+                    return
+                if cancel_ev.is_set() or pause_ev.is_set():
+                    return
+
+            os.makedirs(cfg.temp_dir, exist_ok=True)
+            _, course_output_dir = self._course_output_dir_for_job(job, cfg)
+            os.makedirs(course_output_dir, exist_ok=True)
 
             last_emit_ts = [0.0]
             last_emit_pct = [-1.0]
-
-            def _dl_progress(
-                pct: float,
-                speed_bps: float,
-                eta_sec: float | None,
-                downloaded_bytes: int,
-                total_bytes: int,
-            ) -> None:
-                now = time.monotonic()
-                overall_pct = min(50.0, max(0.0, float(pct) * 0.50))
-                if (now - last_emit_ts[0]) < 0.25 and abs(overall_pct - last_emit_pct[0]) < 1.0 and pct < 100.0:
-                    return
-                last_emit_ts[0] = now
-                last_emit_pct[0] = overall_pct
-                eta_int = int(eta_sec) if eta_sec is not None else None
-                u = self.db.update_job(
-                    job_id,
-                    status="downloading",
-                    stage="downloading",
-                    progress=round(overall_pct, 1),
-                    speed_bps=float(speed_bps or 0.0),
-                    eta_seconds=eta_int,
-                    bytes_downloaded=int(downloaded_bytes or 0),
-                    total_bytes=int(total_bytes or 0),
-                )
-                self._emit_job(u)
 
             def _dl_status(status_or_msg: bool | str, elapsed: float | None = None) -> None:
                 if isinstance(status_or_msg, bool):
@@ -953,44 +1480,339 @@ class TranscriptionEngine:
                 elif msg:
                     self._emit_log(msg, "info", job_id=job_id)
 
-            downloader = self._download_fn or download_media
-            raw_path = downloader(
-                source_type=job["source_type"],
-                url=job["url"],
-                source_id=job["source_id"],
-                temp_dir=cfg.temp_dir,
-                config=cfg,
-                progress_cb=_dl_progress,
-                cancel_event=cancel_ev,
-                pause_event=pause_ev,
-                on_status=_dl_status,
-            )
+            # --------------------------------------------------------------
+            # Unified Video Single-Download Path:
+            #   transcribe_video | video_only | on-demand video_status='queued'
+            # --------------------------------------------------------------
+            if needs_video:
+                seq_num = int(job.get("seq_num") or 0)
+                videos_dir, video_stem = _build_video_target(
+                    course_output_dir, seq_num, job.get("title", "")
+                )
+                videos_tmp_dir = videos_dir / "_tmp"
+                existing_vid = _find_existing_video(
+                    course_output_dir,
+                    seq_num,
+                    job.get("title", ""),
+                    job.get("video_path", ""),
+                )
 
-            if cancel_ev.is_set():
-                raise DownloadCancelledError("Job cancelled after download")
-            if pause_ev.is_set():
-                raise DownloadPausedError("Job paused after download")
+                if existing_vid is not None:
+                    final_video_path = str(existing_vid)
+                    video_size = existing_vid.stat().st_size
+                    updated = self.db.update_job(
+                        job_id,
+                        video_path=final_video_path,
+                        video_status="done",
+                        video_size_bytes=video_size,
+                    )
+                    self._emit_job(updated)
+                else:
+                    videos_dir.mkdir(parents=True, exist_ok=True)
+                    videos_tmp_dir.mkdir(parents=True, exist_ok=True)
 
-            # Stage 1b: Convert & chunk audio with FFmpeg
-            updated = self.db.update_job(
-                job_id,
-                status="converting",
-                stage="converting",
-                progress=52.0,
-                speed_bps=0.0,
-                eta_seconds=None,
-            )
-            self._emit_job(updated)
-            self._emit_log(f"جاري تحويل وتقسيم الصوت: {job['title']}", "info", job_id=job_id)
+                    if is_video_upgrade:
+                        updated = self.db.update_job(
+                            job_id,
+                            video_status="downloading",
+                            speed_bps=0.0,
+                            eta_seconds=None,
+                        )
+                    else:
+                        updated = self.db.update_job(
+                            job_id,
+                            status="downloading",
+                            stage="downloading",
+                            video_status="downloading",
+                            progress=0.0,
+                            speed_bps=0.0,
+                            eta_seconds=None,
+                            error_message="",
+                        )
+                    self._emit_job(updated)
+                    self._emit(
+                        "video_download",
+                        {
+                            "job_id": job_id,
+                            "status": "downloading",
+                            "progress": 0.0,
+                            "speed_bps": 0.0,
+                            "path": "",
+                            "size_bytes": 0,
+                        },
+                    )
+                    self._emit_log(
+                        f"بدء تحميل الفيديو ({cfg.video_quality}): {job['title']}",
+                        "info",
+                        job_id=job_id,
+                    )
 
-            preparer = self._prepare_audio_fn or prepare_audio_for_transcription
-            chunks = preparer(
-                raw_path,
-                cfg.temp_dir,
-                job["source_id"],
-                config=cfg,
-                cancel_event=cancel_ev,
-            )
+                    def _video_dl_progress(
+                        pct: float,
+                        speed_bps: float,
+                        eta_sec: float | None,
+                        downloaded_bytes: int,
+                        total_bytes: int,
+                    ) -> None:
+                        now = time.monotonic()
+                        raw_pct = min(100.0, max(0.0, float(pct)))
+                        if task_mode == "video_only":
+                            job_pct = min(99.0, raw_pct)
+                        else:
+                            job_pct = min(50.0, raw_pct * 0.50)
+
+                        compare_pct = raw_pct if is_video_upgrade else job_pct
+                        if (
+                            (now - last_emit_ts[0]) < 0.25
+                            and abs(compare_pct - last_emit_pct[0]) < 1.0
+                            and raw_pct < 100.0
+                        ):
+                            return
+                        last_emit_ts[0] = now
+                        last_emit_pct[0] = compare_pct
+                        eta_int = int(eta_sec) if eta_sec is not None else None
+
+                        if is_video_upgrade:
+                            u = self.db.update_job(
+                                job_id,
+                                video_status="downloading",
+                                speed_bps=float(speed_bps or 0.0),
+                                eta_seconds=eta_int,
+                                bytes_downloaded=int(downloaded_bytes or 0),
+                                total_bytes=int(total_bytes or 0),
+                            )
+                        else:
+                            u = self.db.update_job(
+                                job_id,
+                                status="downloading",
+                                stage="downloading",
+                                video_status="downloading",
+                                progress=round(job_pct, 1),
+                                speed_bps=float(speed_bps or 0.0),
+                                eta_seconds=eta_int,
+                                bytes_downloaded=int(downloaded_bytes or 0),
+                                total_bytes=int(total_bytes or 0),
+                            )
+                        self._emit_job(u)
+                        self._emit(
+                            "video_download",
+                            {
+                                "job_id": job_id,
+                                "status": "downloading",
+                                "progress": round(raw_pct, 1),
+                                "speed_bps": float(speed_bps or 0.0),
+                                "eta_seconds": eta_int,
+                                "bytes_downloaded": int(downloaded_bytes or 0),
+                                "total_bytes": int(total_bytes or 0),
+                                "path": "",
+                                "size_bytes": 0,
+                            },
+                        )
+
+                    video_downloader = self._download_video_fn or download_video_media
+                    dl_tmp_path = video_downloader(
+                        source_type=job["source_type"],
+                        url=job["url"],
+                        source_id=job["source_id"],
+                        temp_dir=videos_tmp_dir,
+                        config=cfg,
+                        video_quality=cfg.video_quality,
+                        progress_cb=_video_dl_progress,
+                        cancel_event=video_cancel_ev,
+                        pause_event=pause_ev,
+                        on_status=_dl_status,
+                    )
+
+                    if video_cancel_ev.is_set() or (not is_video_upgrade and cancel_ev.is_set()):
+                        raise DownloadCancelledError("Video download cancelled after download")
+                    if pause_ev.is_set():
+                        raise DownloadPausedError("Video download paused after download")
+
+                    dl_path_obj = Path(dl_tmp_path)
+                    ext = dl_path_obj.suffix.lower() if dl_path_obj.suffix.lower() in _VIDEO_EXTS else ".mp4"
+                    final_video_file = videos_dir / f"{video_stem}{ext}"
+                    try:
+                        os.replace(str(dl_path_obj), str(final_video_file))
+                    except OSError:
+                        shutil.move(str(dl_path_obj), str(final_video_file))
+
+                    # Clean up empty _tmp directory
+                    try:
+                        if videos_tmp_dir.is_dir() and not any(videos_tmp_dir.iterdir()):
+                            videos_tmp_dir.rmdir()
+                    except OSError:
+                        pass
+
+                    video_size = final_video_file.stat().st_size
+                    final_video_path = str(final_video_file)
+                    updated = self.db.update_job(
+                        job_id,
+                        video_path=final_video_path,
+                        video_status="done",
+                        video_size_bytes=video_size,
+                        speed_bps=0.0,
+                        eta_seconds=None,
+                    )
+                    self._emit_job(updated)
+                    self._emit(
+                        "video_download",
+                        {
+                            "job_id": job_id,
+                            "status": "done",
+                            "progress": 100.0,
+                            "speed_bps": 0.0,
+                            "path": final_video_path,
+                            "filename": final_video_file.name,
+                            "size_bytes": video_size,
+                        },
+                    )
+
+                # If video_only OR on-demand MP4 upgrade for an already-done job:
+                # finish immediately (skip FFmpeg & Gemini completely!)
+                if task_mode == "video_only" or is_video_upgrade:
+                    done_patch: dict[str, Any] = {
+                        "status": "done",
+                        "stage": "done",
+                        "progress": 100.0,
+                        "speed_bps": 0.0,
+                        "eta_seconds": None,
+                        "video_path": final_video_path,
+                        "video_status": "done",
+                        "video_size_bytes": video_size,
+                    }
+                    if task_mode == "video_only":
+                        done_patch["error_message"] = ""
+                    updated = self.db.update_job(job_id, **done_patch)
+                    self._emit_job(updated)
+                    self._emit_log(
+                        f"اكتمل تحميل الفيديو بنجاح: Videos/{Path(final_video_path).name}",
+                        "info",
+                        job_id=job_id,
+                    )
+                    return
+
+                # task_mode == "transcribe_video":
+                # Extract audio LOCALLY from saved MP4 with delete_raw=False (0 extra internet!)
+                if cancel_ev.is_set():
+                    raise DownloadCancelledError("Job cancelled before local audio extraction")
+                if pause_ev.is_set():
+                    raise DownloadPausedError("Job paused before local audio extraction")
+
+                updated = self.db.update_job(
+                    job_id,
+                    status="converting",
+                    stage="converting",
+                    progress=52.0,
+                    speed_bps=0.0,
+                    eta_seconds=None,
+                )
+                self._emit_job(updated)
+                self._emit_log(
+                    f"جاري استخراج وتقسيم الصوت محلياً من الفيديو: {job['title']}",
+                    "info",
+                    job_id=job_id,
+                )
+
+                preparer = self._prepare_audio_fn or prepare_audio_for_transcription
+                try:
+                    chunks = preparer(
+                        final_video_path,
+                        cfg.temp_dir,
+                        job["source_id"],
+                        config=cfg,
+                        cancel_event=cancel_ev,
+                        delete_raw=False,
+                    )
+                except TypeError:
+                    if self._prepare_audio_fn is None:
+                        raise
+                    chunks = preparer(
+                        final_video_path,
+                        cfg.temp_dir,
+                        job["source_id"],
+                        config=cfg,
+                        cancel_event=cancel_ev,
+                    )
+            else:
+                # ----------------------------------------------------------
+                # Standard Audio-Only Path (task_mode == "transcribe")
+                # ----------------------------------------------------------
+                updated = self.db.update_job(
+                    job_id,
+                    status="downloading",
+                    stage="downloading",
+                    progress=0.0,
+                    speed_bps=0.0,
+                    eta_seconds=None,
+                    error_message="",
+                )
+                self._emit_job(updated)
+                self._emit_log(f"بدء التحميل: {job['title']}", "info", job_id=job_id)
+
+                def _dl_progress(
+                    pct: float,
+                    speed_bps: float,
+                    eta_sec: float | None,
+                    downloaded_bytes: int,
+                    total_bytes: int,
+                ) -> None:
+                    now = time.monotonic()
+                    overall_pct = min(50.0, max(0.0, float(pct) * 0.50))
+                    if (now - last_emit_ts[0]) < 0.25 and abs(overall_pct - last_emit_pct[0]) < 1.0 and pct < 100.0:
+                        return
+                    last_emit_ts[0] = now
+                    last_emit_pct[0] = overall_pct
+                    eta_int = int(eta_sec) if eta_sec is not None else None
+                    u = self.db.update_job(
+                        job_id,
+                        status="downloading",
+                        stage="downloading",
+                        progress=round(overall_pct, 1),
+                        speed_bps=float(speed_bps or 0.0),
+                        eta_seconds=eta_int,
+                        bytes_downloaded=int(downloaded_bytes or 0),
+                        total_bytes=int(total_bytes or 0),
+                    )
+                    self._emit_job(u)
+
+                downloader = self._download_fn or download_media
+                raw_path = downloader(
+                    source_type=job["source_type"],
+                    url=job["url"],
+                    source_id=job["source_id"],
+                    temp_dir=cfg.temp_dir,
+                    config=cfg,
+                    progress_cb=_dl_progress,
+                    cancel_event=cancel_ev,
+                    pause_event=pause_ev,
+                    on_status=_dl_status,
+                )
+
+                if cancel_ev.is_set():
+                    raise DownloadCancelledError("Job cancelled after download")
+                if pause_ev.is_set():
+                    raise DownloadPausedError("Job paused after download")
+
+                # Stage 1b: Convert & chunk audio with FFmpeg
+                updated = self.db.update_job(
+                    job_id,
+                    status="converting",
+                    stage="converting",
+                    progress=52.0,
+                    speed_bps=0.0,
+                    eta_seconds=None,
+                )
+                self._emit_job(updated)
+                self._emit_log(f"جاري تحويل وتقسيم الصوت: {job['title']}", "info", job_id=job_id)
+
+                preparer = self._prepare_audio_fn or prepare_audio_for_transcription
+                chunks = preparer(
+                    raw_path,
+                    cfg.temp_dir,
+                    job["source_id"],
+                    config=cfg,
+                    cancel_event=cancel_ev,
+                )
 
             if cancel_ev.is_set():
                 raise DownloadCancelledError("Job cancelled after conversion")
@@ -1019,8 +1841,8 @@ class TranscriptionEngine:
 
         except DownloadPausedError:
             if not self._stop_event.is_set():
-                updated = self.db.pause_job(job_id)
-                self._emit_job(updated)
+                if not is_video_upgrade:
+                    self._pause_job_state(job_id)
 
         except DownloadCancelledError:
             if raw_path and os.path.isfile(raw_path):
@@ -1029,68 +1851,142 @@ class TranscriptionEngine:
                 except OSError:
                     pass
             job_cur = self.db.get_job(job_id)
-            _cleanup_job_temp_artifacts(cfg.temp_dir, (job_cur or {}).get("source_id", ""), chunks)
-            updated = self.db.cancel_job(job_id)
-            if updated is not None:
-                updated = self.db.update_job(job_id, audio_path="")
-            self._emit_job(updated)
+            if videos_dir is not None and job_cur is not None:
+                _cleanup_video_tmp_artifacts(videos_dir, job_cur.get("source_id", ""))
+            if is_video_upgrade:
+                # Preserve completed .md transcript & status='done'!
+                updated = self.db.update_job(
+                    job_id,
+                    video_status="cancelled",
+                    speed_bps=0.0,
+                    eta_seconds=None,
+                )
+                self._emit_job(updated)
+                self._emit(
+                    "video_download",
+                    {"job_id": job_id, "status": "cancelled", "progress": 0.0, "speed_bps": 0.0},
+                )
+            else:
+                _cleanup_job_temp_artifacts(cfg.temp_dir, (job_cur or {}).get("source_id", ""), chunks)
+                updated = self.db.cancel_job(job_id)
+                if updated is not None:
+                    patch: dict[str, Any] = {"audio_path": ""}
+                    if updated.get("video_status") in ("queued", "downloading"):
+                        patch["video_status"] = "cancelled"
+                    updated = self.db.update_job(job_id, **patch)
+                self._emit_job(updated)
 
         except (GDrivePermissionError, GDriveQuotaError) as non_retry_exc:
-            updated = self.db.update_job(
-                job_id,
-                status="failed",
-                stage="failed",
-                speed_bps=0.0,
-                eta_seconds=None,
-                error_message=str(non_retry_exc),
-            )
-            self._emit_job(updated)
-            self._emit_log(f"فشل التحميل: {non_retry_exc}", "error", job_id=job_id)
-            self._rebuild_artifacts_for_job(updated)
+            if is_video_upgrade:
+                updated = self.db.update_job(
+                    job_id,
+                    video_status="failed",
+                    speed_bps=0.0,
+                    eta_seconds=None,
+                )
+                self._emit_job(updated)
+                self._emit(
+                    "video_download",
+                    {
+                        "job_id": job_id,
+                        "status": "failed",
+                        "progress": 0.0,
+                        "speed_bps": 0.0,
+                        "error": str(non_retry_exc),
+                    },
+                )
+                self._emit_log(f"فشل تحميل الفيديو: {non_retry_exc}", "error", job_id=job_id)
+            else:
+                job_cur = self.db.get_job(job_id)
+                patch_fail: dict[str, Any] = {
+                    "status": "failed",
+                    "stage": "failed",
+                    "speed_bps": 0.0,
+                    "eta_seconds": None,
+                    "error_message": str(non_retry_exc),
+                }
+                if job_cur and job_cur.get("video_status") in ("queued", "downloading"):
+                    patch_fail["video_status"] = "failed"
+                updated = self.db.update_job(job_id, **patch_fail)
+                self._emit_job(updated)
+                self._emit_log(f"فشل التحميل: {non_retry_exc}", "error", job_id=job_id)
+                self._rebuild_artifacts_for_job(updated)
 
         except Exception as exc:
             if self._stop_event.is_set():
                 return
-            if cancel_ev.is_set():
-                updated = self.db.cancel_job(job_id)
-                self._emit_job(updated)
+            eff_cancel = video_cancel_ev if is_video_upgrade else cancel_ev
+            if eff_cancel.is_set() or (not is_video_upgrade and video_cancel_ev.is_set()):
+                job_cur = self.db.get_job(job_id)
+                if videos_dir is not None and job_cur is not None:
+                    _cleanup_video_tmp_artifacts(videos_dir, job_cur.get("source_id", ""))
+                if is_video_upgrade:
+                    updated = self.db.update_job(
+                        job_id, video_status="cancelled", speed_bps=0.0, eta_seconds=None
+                    )
+                    self._emit_job(updated)
+                else:
+                    updated = self.db.cancel_job(job_id)
+                    if updated is not None and updated.get("video_status") in ("queued", "downloading"):
+                        updated = self.db.update_job(job_id, video_status="cancelled")
+                    self._emit_job(updated)
                 return
-            if pause_ev.is_set():
-                updated = self.db.pause_job(job_id)
-                self._emit_job(updated)
+            if not is_video_upgrade and pause_ev.is_set():
+                self._pause_job_state(job_id)
                 return
 
             # If failure happened due to offline state, wait for internet and re-queue gracefully!
             if not self._online or not is_online():
-                reconnected = self._wait_until_online(job_id, cancel_ev, pause_ev)
+                reconnected = self._wait_until_online(job_id, eff_cancel, pause_ev)
                 if self._stop_event.is_set():
                     return
-                if cancel_ev.is_set():
+                if eff_cancel.is_set():
                     if raw_path and os.path.isfile(raw_path):
                         try:
                             os.remove(raw_path)
                         except OSError:
                             pass
                     job_cur = self.db.get_job(job_id)
-                    _cleanup_job_temp_artifacts(cfg.temp_dir, (job_cur or {}).get("source_id", ""), chunks)
-                    updated = self.db.cancel_job(job_id)
-                    if updated is not None:
-                        updated = self.db.update_job(job_id, audio_path="")
-                    self._emit_job(updated)
+                    if videos_dir is not None and job_cur is not None:
+                        _cleanup_video_tmp_artifacts(videos_dir, job_cur.get("source_id", ""))
+                    if is_video_upgrade:
+                        updated = self.db.update_job(
+                            job_id, video_status="cancelled", speed_bps=0.0, eta_seconds=None
+                        )
+                        self._emit_job(updated)
+                    else:
+                        _cleanup_job_temp_artifacts(cfg.temp_dir, (job_cur or {}).get("source_id", ""), chunks)
+                        updated = self.db.cancel_job(job_id)
+                        if updated is not None:
+                            patch_c: dict[str, Any] = {"audio_path": ""}
+                            if updated.get("video_status") in ("queued", "downloading"):
+                                patch_c["video_status"] = "cancelled"
+                            updated = self.db.update_job(job_id, **patch_c)
+                        self._emit_job(updated)
                     return
-                if pause_ev.is_set():
-                    updated = self.db.pause_job(job_id)
-                    self._emit_job(updated)
+                if not is_video_upgrade and pause_ev.is_set():
+                    self._pause_job_state(job_id)
                     return
                 if reconnected:
-                    updated = self.db.update_job(
-                        job_id,
-                        status="queued",
-                        stage="queued",
-                        speed_bps=0.0,
-                        eta_seconds=None,
-                        error_message="",
-                    )
+                    if is_video_upgrade:
+                        updated = self.db.update_job(
+                            job_id,
+                            video_status="queued",
+                            speed_bps=0.0,
+                            eta_seconds=None,
+                        )
+                    else:
+                        job_cur = self.db.get_job(job_id)
+                        patch_r: dict[str, Any] = {
+                            "status": "queued",
+                            "stage": "queued",
+                            "speed_bps": 0.0,
+                            "eta_seconds": None,
+                            "error_message": "",
+                        }
+                        if job_cur and job_cur.get("video_status") == "downloading":
+                            patch_r["video_status"] = "queued"
+                        updated = self.db.update_job(job_id, **patch_r)
                     self._emit_job(updated)
                     self._wake_event.set()
                     return
@@ -1098,16 +1994,54 @@ class TranscriptionEngine:
             # Retryable transient failure check
             job_cur = self.db.get_job(job_id)
             retries = int((job_cur or {}).get("retries", 0)) + 1
-            if retries <= max(1, int(cfg.max_retries)) and not isinstance(exc, AudioProcessingError):
-                updated = self.db.update_job(
-                    job_id,
-                    status="queued",
-                    stage="queued",
-                    retries=retries,
-                    speed_bps=0.0,
-                    eta_seconds=None,
-                    error_message=f"إعادة محاولة ({retries}/{cfg.max_retries}): {exc}",
-                )
+            if is_video_upgrade:
+                if retries <= max(1, int(cfg.max_retries)):
+                    updated = self.db.update_job(
+                        job_id,
+                        video_status="queued",
+                        retries=retries,
+                        speed_bps=0.0,
+                        eta_seconds=None,
+                    )
+                    self._emit_job(updated)
+                    self._emit_log(
+                        f"خطأ مؤقت أثناء تحميل الفيديو (محاولة {retries}/{cfg.max_retries}): {exc}",
+                        "warning",
+                        job_id=job_id,
+                    )
+                    self._wake_event.set()
+                else:
+                    updated = self.db.update_job(
+                        job_id,
+                        video_status="failed",
+                        retries=retries,
+                        speed_bps=0.0,
+                        eta_seconds=None,
+                    )
+                    self._emit_job(updated)
+                    self._emit(
+                        "video_download",
+                        {
+                            "job_id": job_id,
+                            "status": "failed",
+                            "progress": 0.0,
+                            "speed_bps": 0.0,
+                            "error": str(exc),
+                        },
+                    )
+                    self._emit_log(f"فشل تحميل الفيديو نهائياً: {exc}", "error", job_id=job_id)
+            elif retries <= max(1, int(cfg.max_retries)) and not isinstance(exc, AudioProcessingError):
+                patch_retry: dict[str, Any] = {
+                    "status": "queued",
+                    "stage": "queued",
+                    "retries": retries,
+                    "speed_bps": 0.0,
+                    "eta_seconds": None,
+                    "error_message": f"إعادة محاولة ({retries}/{cfg.max_retries}): {exc}",
+                }
+                if job_cur and job_cur.get("video_status") == "downloading":
+                    patch_retry["video_status"] = "queued"
+                updated = self.db.update_job(job_id, **patch_retry)
                 self._emit_job(updated)
                 self._emit_log(
                     f"خطأ مؤقت أثناء التحميل (محاولة {retries}/{cfg.max_retries}): {exc}",
@@ -1121,15 +2055,17 @@ class TranscriptionEngine:
                         os.remove(raw_path)
                     except OSError:
                         pass
-                updated = self.db.update_job(
-                    job_id,
-                    status="failed",
-                    stage="failed",
-                    retries=retries,
-                    speed_bps=0.0,
-                    eta_seconds=None,
-                    error_message=str(exc),
-                )
+                patch_final_fail: dict[str, Any] = {
+                    "status": "failed",
+                    "stage": "failed",
+                    "retries": retries,
+                    "speed_bps": 0.0,
+                    "eta_seconds": None,
+                    "error_message": str(exc),
+                }
+                if job_cur and job_cur.get("video_status") in ("queued", "downloading"):
+                    patch_final_fail["video_status"] = "failed"
+                updated = self.db.update_job(job_id, **patch_final_fail)
                 self._emit_job(updated)
                 self._emit_log(f"فشل التحميل نهائياً: {exc}", "error", job_id=job_id)
                 self._rebuild_artifacts_for_job(updated)

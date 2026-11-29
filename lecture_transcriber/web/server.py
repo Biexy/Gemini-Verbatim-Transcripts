@@ -30,7 +30,6 @@ _JOB_ACTION_RE = re.compile(r"^/api/jobs/([^/]+)/(pause|resume|retry|cancel|tran
 _COURSE_NBLM_RE = re.compile(r"^/api/courses/([^/]+)/notebooklm$")
 _VIDEO_DL_CANCEL_RE = re.compile(r"^/api/video_downloads/([^/]+)/cancel$")
 _JOB_ITEM_RE = re.compile(r"^/api/jobs/([^/]+)$")
-_MEDIA_EXT_STRIP_RE = re.compile(r"\.(mp4|mkv|webm|mov|avi|m4v|m4a|mp3|wav|ogg)$", re.IGNORECASE)
 _VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".m4v")
 
 
@@ -165,14 +164,15 @@ class TranscriberHTTPServer(ThreadingHTTPServer):
         self.ffmpeg_status_fn = ffmpeg_status_fn or _default_ffmpeg_status
         self.shutdown_event = threading.Event()
         self._ffmpeg_cache: Optional[dict[str, Any]] = None
-        self._video_dl_lock = threading.Lock()
-        self._video_downloads: dict[str, dict[str, Any]] = {}
-        self._video_cancel_events: dict[str, threading.Event] = {}
-        self._video_dl_sem = threading.Semaphore(2)
         super().__init__(server_address, handler_cls)
 
-    def _video_target_for_job(self, job: dict[str, Any], courses_by_id: dict[str, dict[str, Any]], cfg: Any) -> tuple[Path, str]:
-        from lecture_transcriber.config import clean_filename
+    def _video_target_for_job(
+        self,
+        job: dict[str, Any],
+        courses_by_id: dict[str, dict[str, Any]],
+        cfg: Any,
+    ) -> tuple[Path, str]:
+        from lecture_transcriber.config import clean_filename, strip_media_extension
 
         course = courses_by_id.get(str(job.get("course_id") or ""))
         course_dir = (course or {}).get("output_dir") or (
@@ -180,331 +180,112 @@ class TranscriberHTTPServer(ThreadingHTTPServer):
         )
         videos_dir = Path(course_dir or ".") / "Videos"
         seq = int(job.get("seq_num") or 0)
-        raw_title = _MEDIA_EXT_STRIP_RE.sub("", str(job.get("title") or f"Lecture_{seq}").strip())
-        safe_title = clean_filename(raw_title or f"Lecture_{seq}", max_length=100)
+        raw_title = strip_media_extension(str(job.get("title") or "").strip())
+        if not raw_title:
+            raw_title = f"Lecture_{seq:03d}" if seq > 0 else "Lecture"
+        safe_title = clean_filename(raw_title, max_length=100)
         stem = f"{seq:03d}_{safe_title}" if seq > 0 else safe_title
         return videos_dir, stem
 
-    def get_video_downloads_snapshot(self, courses: list[dict[str, Any]], jobs: list[dict[str, Any]], cfg: Any) -> dict[str, dict[str, Any]]:
+    def get_video_downloads_snapshot(
+        self,
+        courses: list[dict[str, Any]],
+        jobs: list[dict[str, Any]],
+        cfg: Any,
+    ) -> dict[str, dict[str, Any]]:
+        """Build `video_downloads` map from SQLite job fields + fast scan of `<course>/Videos/`."""
         courses_by_id = {str(c.get("id") or ""): c for c in courses}
-        existing_by_dir: dict[Path, dict[str, Path]] = {}
-        for c in courses:
-            out_dir = c.get("output_dir")
-            if not out_dir:
-                continue
-            vdir = Path(out_dir) / "Videos"
-            if vdir.is_dir():
-                try:
-                    existing_by_dir[vdir] = {
-                        p.stem.lower(): p
-                        for p in vdir.iterdir()
-                        if p.is_file() and p.suffix.lower() in _VIDEO_EXTS and p.stat().st_size > 50_000
-                    }
-                except OSError:
-                    existing_by_dir[vdir] = {}
-
-        with self._video_dl_lock:
-            snap: dict[str, dict[str, Any]] = {k: dict(v) for k, v in self._video_downloads.items()}
+        snap: dict[str, dict[str, Any]] = {}
+        untracked_jobs: list[dict[str, Any]] = []
+        dirs_to_scan: set[Path] = set()
 
         for j in jobs:
             jid = str(j.get("id") or "")
-            if not jid or jid in snap:
+            if not jid:
                 continue
-            vdir, stem = self._video_target_for_job(j, courses_by_id, cfg)
-            found = existing_by_dir.get(vdir, {}).get(stem.lower())
-            if found is not None:
-                try:
-                    size_bytes = found.stat().st_size
-                except OSError:
-                    size_bytes = 0
+            v_status = str(j.get("video_status") or "").strip().lower()
+            v_path = str(j.get("video_path") or "").strip()
+            v_size = int(j.get("video_size_bytes") or 0)
+
+            if v_status == "done" and v_path:
                 snap[jid] = {
                     "job_id": jid,
                     "status": "done",
                     "progress": 100.0,
-                    "path": str(found),
-                    "filename": found.name,
-                    "size_bytes": size_bytes,
+                    "speed_bps": 0.0,
+                    "path": v_path,
+                    "filename": os.path.basename(v_path),
+                    "size_bytes": v_size,
+                }
+            elif v_status in ("queued", "downloading", "failed", "cancelled"):
+                j_stage = str(j.get("stage") or "").strip().lower()
+                is_active_dl = v_status == "downloading"
+                prog = (
+                    float(j.get("progress") or 0.0)
+                    if is_active_dl
+                    and (j_stage in ("downloading_video", "downloading") or j.get("task_mode") == "video_only")
+                    else 0.0
+                )
+                entry: dict[str, Any] = {
+                    "job_id": jid,
+                    "status": v_status,
+                    "progress": round(prog, 1),
+                    "speed_bps": float(j.get("speed_bps") or 0.0) if is_active_dl else 0.0,
+                    "path": v_path,
+                    "filename": os.path.basename(v_path) if v_path else "",
+                    "size_bytes": v_size,
+                }
+                if v_status == "failed":
+                    entry["error"] = str(j.get("error_message") or "")
+                snap[jid] = entry
+            else:
+                untracked_jobs.append(j)
+                vdir, _ = self._video_target_for_job(j, courses_by_id, cfg)
+                dirs_to_scan.add(vdir)
+
+        if not untracked_jobs:
+            return snap
+
+        # Fast single-pass scandir only for course Videos/ folders that have untracked jobs
+        existing_by_dir: dict[Path, dict[str, tuple[str, str, int]]] = {}
+        for vdir in dirs_to_scan:
+            if not vdir.is_dir():
+                continue
+            found_map: dict[str, tuple[str, str, int]] = {}
+            try:
+                with os.scandir(vdir) as it:
+                    for entry in it:
+                        if not entry.is_file():
+                            continue
+                        stem, ext = os.path.splitext(entry.name)
+                        if ext.lower() not in _VIDEO_EXTS:
+                            continue
+                        try:
+                            sz = entry.stat().st_size
+                        except OSError:
+                            continue
+                        if sz > 50_000:
+                            found_map[stem.lower()] = (entry.path, entry.name, sz)
+            except OSError:
+                pass
+            existing_by_dir[vdir] = found_map
+
+        for j in untracked_jobs:
+            jid = str(j.get("id") or "")
+            vdir, stem = self._video_target_for_job(j, courses_by_id, cfg)
+            match = existing_by_dir.get(vdir, {}).get(stem.lower())
+            if match is not None:
+                found_path, found_name, found_size = match
+                snap[jid] = {
+                    "job_id": jid,
+                    "status": "done",
+                    "progress": 100.0,
+                    "speed_bps": 0.0,
+                    "path": found_path,
+                    "filename": found_name,
+                    "size_bytes": found_size,
                 }
         return snap
-
-    def emit_video_download_event(self, payload: dict[str, Any]) -> None:
-        emit_fn = getattr(self.engine, "_emit", None)
-        if callable(emit_fn):
-            try:
-                emit_fn("video_download", dict(payload))
-            except Exception:
-                pass
-
-    def start_video_download(
-        self,
-        dl_id: str,
-        *,
-        url: str,
-        source_type: str,
-        source_id: str,
-        title: str,
-        seq_num: int,
-        videos_dir: Path,
-        cfg: Any,
-        course_name: str = "",
-        is_direct: bool = False,
-        open_if_exists: bool = False,
-    ) -> dict[str, Any]:
-        from lecture_transcriber.config import clean_filename
-
-        raw_title = _MEDIA_EXT_STRIP_RE.sub("", str(title or f"Video_{seq_num}").strip())
-        safe_title = clean_filename(raw_title or f"Video_{seq_num}", max_length=100)
-        stem = f"{seq_num:03d}_{safe_title}" if seq_num > 0 else safe_title
-
-        if videos_dir.is_dir():
-            for ext in _VIDEO_EXTS:
-                candidate = videos_dir / f"{stem}{ext}"
-                if candidate.is_file() and candidate.stat().st_size > 50_000:
-                    if open_if_exists:
-                        try:
-                            _open_folder_in_os(str(videos_dir))
-                        except Exception:
-                            pass
-                    entry = {
-                        "job_id": dl_id,
-                        "status": "done",
-                        "progress": 100.0,
-                        "speed_bps": 0.0,
-                        "path": str(candidate),
-                        "filename": candidate.name,
-                        "size_bytes": candidate.stat().st_size,
-                        "title": raw_title or stem,
-                        "course_name": course_name,
-                        "videos_dir": str(videos_dir),
-                        "is_direct": is_direct,
-                        "error": "",
-                    }
-                    with self._video_dl_lock:
-                        self._video_downloads[dl_id] = entry
-                    self.emit_video_download_event(entry)
-                    return {"ok": True, "already_exists": True, "video": entry}
-
-        cancel_ev = threading.Event()
-        with self._video_dl_lock:
-            existing_state = self._video_downloads.get(dl_id)
-            if existing_state and existing_state.get("status") in ("queued", "downloading"):
-                return {"ok": True, "already_running": True, "video": dict(existing_state)}
-            self._video_cancel_events[dl_id] = cancel_ev
-            init_state: dict[str, Any] = {
-                "job_id": dl_id,
-                "status": "queued",
-                "progress": 0.0,
-                "speed_bps": 0.0,
-                "path": "",
-                "filename": f"{stem}.mp4",
-                "size_bytes": 0,
-                "title": raw_title or stem,
-                "course_name": course_name,
-                "videos_dir": str(videos_dir),
-                "is_direct": is_direct,
-                "error": "",
-            }
-            self._video_downloads[dl_id] = init_state
-
-        self.emit_video_download_event(init_state)
-
-        def _worker() -> None:
-            last_emit = [0.0]
-
-            def _update(
-                status: str,
-                progress: float = 0.0,
-                speed_bps: float = 0.0,
-                path: str = "",
-                filename: str = "",
-                error: str = "",
-                size_bytes: int = 0,
-                force_emit: bool = False,
-            ) -> None:
-                payload = {
-                    "job_id": dl_id,
-                    "status": status,
-                    "progress": round(float(progress), 1),
-                    "speed_bps": float(speed_bps or 0.0),
-                    "path": path,
-                    "filename": filename or f"{stem}.mp4",
-                    "size_bytes": int(size_bytes or 0),
-                    "title": raw_title or stem,
-                    "course_name": course_name,
-                    "videos_dir": str(videos_dir),
-                    "is_direct": is_direct,
-                    "error": error,
-                }
-                with self._video_dl_lock:
-                    self._video_downloads[dl_id] = payload
-                now = time.monotonic()
-                if force_emit or (now - last_emit[0] >= 0.45):
-                    last_emit[0] = now
-                    self.emit_video_download_event(payload)
-
-            with self._video_dl_sem:
-                if self.shutdown_event.is_set() or cancel_ev.is_set():
-                    _update("cancelled", 0.0, 0.0, force_emit=True)
-                    return
-                _update("downloading", 0.0, force_emit=True)
-                tmp_dir = videos_dir / "_tmp"
-                try:
-                    videos_dir.mkdir(parents=True, exist_ok=True)
-                    tmp_dir.mkdir(parents=True, exist_ok=True)
-
-                    if source_type == "gdrive":
-                        from lecture_transcriber.config import AppConfig
-                        from lecture_transcriber.downloader.gdrive_dl import download_gdrive_file
-
-                        app_cfg = cfg if isinstance(cfg, AppConfig) else AppConfig()
-
-                        def _prog_cb(pct: float, spd: float, eta: Any, dl: int, tot: int) -> None:
-                            if not cancel_ev.is_set():
-                                _update("downloading", pct, spd)
-
-                        dl_path = Path(
-                            download_gdrive_file(
-                                url=url,
-                                source_id=source_id,
-                                temp_dir=tmp_dir,
-                                config=app_cfg,
-                                progress_cb=_prog_cb,
-                                cancel_event=cancel_ev,
-                                skip_transcoded=True,
-                            )
-                        )
-                        ext = dl_path.suffix.lower() if dl_path.suffix.lower() in _VIDEO_EXTS else ".mp4"
-                        final_path = videos_dir / f"{stem}{ext}"
-                        shutil.move(str(dl_path), str(final_path))
-                    else:
-                        import yt_dlp
-
-                        out_tmpl = str(tmp_dir / f"{stem}.%(ext)s")
-                        recorded = {"path": ""}
-
-                        def _yt_hook(d: dict[str, Any]) -> None:
-                            if cancel_ev.is_set():
-                                raise RuntimeError("__VIDEO_DL_CANCELLED__")
-                            st = d.get("status")
-                            if st == "downloading":
-                                tot = float(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
-                                dl = float(d.get("downloaded_bytes") or 0)
-                                spd = float(d.get("speed") or 0)
-                                pct = min(99.0, (dl / tot) * 100.0) if tot > 0 else 0.0
-                                _update("downloading", pct, spd)
-                            elif st == "finished" and d.get("filename"):
-                                recorded["path"] = str(d["filename"])
-
-                        base_ydl_opts: dict[str, Any] = {
-                            "outtmpl": out_tmpl,
-                            "merge_output_format": "mp4",
-                            "noplaylist": True,
-                            "quiet": True,
-                            "no_warnings": True,
-                            "continuedl": True,
-                            "retries": 10,
-                            "fragment_retries": 10,
-                            "http_chunk_size": 1048576,
-                            "progress_hooks": [_yt_hook],
-                        }
-                        proxy_val = cfg.get("proxy") if isinstance(cfg, dict) else getattr(cfg, "proxy", "")
-                        if proxy_val:
-                            base_ydl_opts["proxy"] = proxy_val
-
-                        yt_profiles: list[dict[str, Any]] = [
-                            {**base_ydl_opts, "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"},
-                            {**base_ydl_opts, "format": "best[ext=mp4]/18/best", "extractor_args": {"youtube": {"player_client": ["android", "web"]}}},
-                        ]
-                        last_yt_exc: Exception | None = None
-                        for prof_opts in yt_profiles:
-                            if cancel_ev.is_set():
-                                raise RuntimeError("__VIDEO_DL_CANCELLED__")
-                            try:
-                                recorded["path"] = ""
-                                with yt_dlp.YoutubeDL(prof_opts) as ydl:
-                                    info = ydl.extract_info(url, download=True)
-                                    if cancel_ev.is_set():
-                                        raise RuntimeError("__VIDEO_DL_CANCELLED__")
-                                    if not recorded["path"] and isinstance(info, dict):
-                                        req = info.get("requested_downloads") or []
-                                        if req and isinstance(req[0], dict) and req[0].get("filepath"):
-                                            recorded["path"] = str(req[0]["filepath"])
-                                        else:
-                                            recorded["path"] = ydl.prepare_filename(info)
-                                last_yt_exc = None
-                                break
-                            except Exception as yt_exc:
-                                if cancel_ev.is_set() or "__VIDEO_DL_CANCELLED__" in str(yt_exc):
-                                    raise
-                                last_yt_exc = yt_exc
-                        if last_yt_exc is not None:
-                            raise last_yt_exc
-
-                        dl_path = Path(recorded["path"])
-                        if not dl_path.is_file():
-                            matches = [
-                                p for p in tmp_dir.glob(f"{stem}.*")
-                                if p.is_file() and not p.name.endswith(".part")
-                            ]
-                            if not matches:
-                                raise FileNotFoundError("Downloaded video file not found")
-                            dl_path = max(matches, key=lambda p: p.stat().st_size)
-                        ext = dl_path.suffix.lower() if dl_path.suffix.lower() in _VIDEO_EXTS else ".mp4"
-                        final_path = videos_dir / f"{stem}{ext}"
-                        shutil.move(str(dl_path), str(final_path))
-
-                    try:
-                        if tmp_dir.is_dir() and not any(tmp_dir.iterdir()):
-                            tmp_dir.rmdir()
-                    except OSError:
-                        pass
-
-                    size_b = final_path.stat().st_size if final_path.is_file() else 0
-                    _update(
-                        "done",
-                        100.0,
-                        0.0,
-                        path=str(final_path),
-                        filename=final_path.name,
-                        size_bytes=size_b,
-                        force_emit=True,
-                    )
-                except Exception as exc:
-                    if cancel_ev.is_set() or "__VIDEO_DL_CANCELLED__" in str(exc) or "cancelled" in type(exc).__name__.lower():
-                        # Clean up partial files for cancelled download
-                        try:
-                            if tmp_dir.is_dir():
-                                for p in tmp_dir.glob(f"{stem}*"):
-                                    try:
-                                        p.unlink()
-                                    except OSError:
-                                        pass
-                        except OSError:
-                            pass
-                        _update("cancelled", 0.0, 0.0, force_emit=True)
-                    else:
-                        _update("error", 0.0, 0.0, error=str(exc), force_emit=True)
-                finally:
-                    with self._video_dl_lock:
-                        self._video_cancel_events.pop(dl_id, None)
-
-        t = threading.Thread(target=_worker, name=f"video-dl-{dl_id[:8]}", daemon=True)
-        t.start()
-        return {"ok": True, "started": True, "video": init_state}
-
-    def cancel_video_download(self, dl_id: str) -> dict[str, Any]:
-        with self._video_dl_lock:
-            ev = self._video_cancel_events.get(dl_id)
-            if ev is not None:
-                ev.set()
-            entry = self._video_downloads.get(dl_id)
-            if entry is not None and entry.get("status") in ("queued", "downloading"):
-                updated = dict(entry, status="cancelled", speed_bps=0.0)
-                self._video_downloads[dl_id] = updated
-            else:
-                updated = dict(entry) if entry else {"job_id": dl_id, "status": "cancelled"}
-        self.emit_video_download_event(updated)
-        return {"ok": True, "cancelled": True, "video": updated}
 
     def get_ffmpeg_status(self) -> dict[str, Any]:
         if self._ffmpeg_cache is None:
@@ -718,8 +499,7 @@ class TranscriberRequestHandler(BaseHTTPRequestHandler):
         match_vdl = _VIDEO_DL_CANCEL_RE.match(path)
         if match_vdl:
             dl_id = urllib.parse.unquote(match_vdl.group(1))
-            res = self.app_server.cancel_video_download(dl_id)
-            self._send_json(res)
+            self._handle_cancel_video_download(dl_id)
             return
 
         match = _JOB_ACTION_RE.match(path)
@@ -767,6 +547,33 @@ class TranscriberRequestHandler(BaseHTTPRequestHandler):
 
     # ---------- Endpoint implementations ----------
 
+    def _enqueue_via_engine(
+        self,
+        course_name: str,
+        urls: list[str],
+        *,
+        include_playlist: bool = False,
+        task_mode: str = "transcribe",
+    ) -> Any:
+        """Invoke engine.enqueue_urls with TypeError fallback for mock engines in tests."""
+        engine = self.app_server.engine
+        try:
+            return engine.enqueue_urls(
+                course_name,
+                urls,
+                include_playlist=include_playlist,
+                task_mode=task_mode,
+            )
+        except TypeError:
+            try:
+                return engine.enqueue_urls(
+                    course_name,
+                    urls,
+                    include_playlist=include_playlist,
+                )
+            except TypeError:
+                return engine.enqueue_urls(course_name, urls)
+
     def _handle_enqueue(self, body: dict[str, Any]) -> None:
         course_name = str(body.get("course_name", "")).strip()
         urls = _parse_urls_input(body)
@@ -777,53 +584,47 @@ class TranscriberRequestHandler(BaseHTTPRequestHandler):
             self._send_error_json("At least one URL is required", HTTPStatus.BAD_REQUEST)
             return
 
+        raw_task_mode = body.get("task_mode")
+        if raw_task_mode is None or (isinstance(raw_task_mode, str) and not raw_task_mode.strip()):
+            task_mode = "transcribe_video" if bool(body.get("also_download_video", False)) else "transcribe"
+        elif isinstance(raw_task_mode, str):
+            task_mode = raw_task_mode.strip().lower()
+        else:
+            self._send_error_json("Invalid task_mode", HTTPStatus.BAD_REQUEST)
+            return
+
+        from lecture_transcriber.config import VALID_TASK_MODES
+
+        if task_mode not in VALID_TASK_MODES:
+            self._send_error_json(
+                f"Invalid task_mode '{raw_task_mode}'. Expected one of: {', '.join(VALID_TASK_MODES)}",
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+
         try:
             include_playlist = bool(body.get("include_playlist", False))
-            also_download_video = bool(body.get("also_download_video", False))
-            try:
-                result = self.app_server.engine.enqueue_urls(
-                    course_name,
-                    urls,
-                    include_playlist=include_playlist,
-                )
-            except TypeError:
-                result = self.app_server.engine.enqueue_urls(course_name, urls)
-
-            video_started = 0
-            if also_download_video and isinstance(result, dict):
-                cfg = self._get_config()
-                db = self.app_server.db
-                courses = _to_plain(db.list_courses()) if hasattr(db, "list_courses") else []
-                courses_by_id = {str(c.get("id") or ""): c for c in courses}
-                added_jobs = result.get("jobs") or []
-                for job_raw in added_jobs:
-                    job = _to_plain(job_raw)
-                    jid = str(job.get("id") or "")
-                    jurl = str(job.get("url") or "").strip()
-                    if not jid or not jurl:
-                        continue
-                    vdir, _ = self.app_server._video_target_for_job(job, courses_by_id, cfg)
-                    res_v = self.app_server.start_video_download(
-                        jid,
-                        url=jurl,
-                        source_type=str(job.get("source_type") or "").lower(),
-                        source_id=str(job.get("source_id") or jid),
-                        title=str(job.get("title") or ""),
-                        seq_num=int(job.get("seq_num") or 0),
-                        videos_dir=vdir,
-                        cfg=cfg,
-                        course_name=course_name,
-                        is_direct=False,
-                        open_if_exists=False,
-                    )
-                    if res_v.get("started"):
-                        video_started += 1
+            result = self._enqueue_via_engine(
+                course_name,
+                urls,
+                include_playlist=include_playlist,
+                task_mode=task_mode,
+            )
 
             if isinstance(result, dict):
-                payload = {"ok": True, **result, "video_downloads_started": video_started}
+                payload = {"ok": True, **result}
+                payload.setdefault("task_mode", task_mode)
+                payload.setdefault("video_downloads_started", 0)
             else:
-                payload = {"ok": True, "result": result, "video_downloads_started": video_started}
+                payload = {
+                    "ok": True,
+                    "result": result,
+                    "task_mode": task_mode,
+                    "video_downloads_started": 0,
+                }
             self._send_json(payload)
+        except ValueError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
 
@@ -835,66 +636,38 @@ class TranscriberRequestHandler(BaseHTTPRequestHandler):
             return
 
         try:
-            from lecture_transcriber.config import AppConfig, clean_filename
-            from lecture_transcriber.downloader.url_parser import expand_urls
-
-            cfg = self._get_config()
-            app_cfg = cfg if isinstance(cfg, AppConfig) else AppConfig()
             include_playlist = bool(body.get("include_playlist", False))
-            items = expand_urls(urls, config=app_cfg, fetch_metadata=True, include_playlist=include_playlist)
-            if not items:
-                self._send_error_json("لم يتم العثور على روابط فيديو صالحة", HTTPStatus.BAD_REQUEST)
-                return
-
-            # Reuse existing course output_dir if matched, otherwise <output_base_dir>/<clean_course>/Videos
-            db = self.app_server.db
-            courses = _to_plain(db.list_courses()) if hasattr(db, "list_courses") else []
-            course_dir = ""
-            for c in courses:
-                if str(c.get("name") or "").strip().lower() == course_name.lower() and c.get("output_dir"):
-                    course_dir = str(c["output_dir"])
-                    break
-            if not course_dir:
-                base_dir = cfg.get("output_base_dir") if isinstance(cfg, dict) else getattr(cfg, "output_base_dir", "")
-                course_dir = os.path.join(base_dir or ".", clean_filename(course_name, max_length=80))
-            videos_dir = Path(course_dir) / "Videos"
-
-            started = 0
-            existing = 0
-            videos: list[dict[str, Any]] = []
-            for idx, item in enumerate(items, start=1):
-                dl_id = f"vdl_{item.source_type}_{item.source_id}"
-                res = self.app_server.start_video_download(
-                    dl_id,
-                    url=item.url,
-                    source_type=str(item.source_type or "").lower(),
-                    source_id=str(item.source_id or f"v{idx}"),
-                    title=str(item.title or f"Video_{idx}"),
-                    seq_num=idx,
-                    videos_dir=videos_dir,
-                    cfg=app_cfg,
-                    course_name=course_name,
-                    is_direct=True,
-                    open_if_exists=False,
-                )
-                if res.get("started"):
-                    started += 1
-                elif res.get("already_exists"):
-                    existing += 1
-                if res.get("video"):
-                    videos.append(res["video"])
-
-            self._send_json(
-                {
-                    "ok": True,
-                    "course_name": course_name,
-                    "videos_dir": str(videos_dir),
-                    "total": len(items),
-                    "started": started,
-                    "existing": existing,
-                    "videos": videos,
-                }
+            result = self._enqueue_via_engine(
+                course_name,
+                urls,
+                include_playlist=include_playlist,
+                task_mode="video_only",
             )
+
+            if isinstance(result, dict):
+                course = _to_plain(result.get("course") or {})
+                course_dir = str(course.get("output_dir") or "") if isinstance(course, dict) else ""
+                videos_dir = str(Path(course_dir) / "Videos") if course_dir else ""
+                payload: dict[str, Any] = {
+                    "ok": True,
+                    **result,
+                    "task_mode": "video_only",
+                    "course_name": (course.get("name") if isinstance(course, dict) else None) or course_name,
+                    "videos_dir": videos_dir,
+                    "total": int(result.get("total_expanded", result.get("added", 0)) or 0),
+                    "started": int(result.get("video_downloads_started", result.get("added", 0)) or 0),
+                    "existing": int(result.get("skipped_existing", 0) or 0),
+                }
+            else:
+                payload = {
+                    "ok": True,
+                    "task_mode": "video_only",
+                    "course_name": course_name,
+                    "result": result,
+                }
+            self._send_json(payload)
+        except ValueError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
         except Exception as exc:
             self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
 
@@ -1028,6 +801,21 @@ class TranscriberRequestHandler(BaseHTTPRequestHandler):
                 return
             updates["download_mode"] = mode_val
 
+        if "video_quality" in body and body["video_quality"] is not None:
+            if not isinstance(body["video_quality"], str):
+                self._send_error_json("Invalid video_quality", HTTPStatus.BAD_REQUEST)
+                return
+            vq_val = body["video_quality"].strip().lower()
+            from lecture_transcriber.config import VALID_VIDEO_QUALITIES
+
+            if vq_val not in VALID_VIDEO_QUALITIES:
+                self._send_error_json(
+                    f"Invalid video_quality '{body['video_quality']}'. Expected one of: {', '.join(VALID_VIDEO_QUALITIES)}",
+                    HTTPStatus.BAD_REQUEST,
+                )
+                return
+            updates["video_quality"] = vq_val
+
         if "keep_audio" in body and body["keep_audio"] is not None:
             raw_keep = body["keep_audio"]
             if isinstance(raw_keep, bool):
@@ -1095,39 +883,98 @@ class TranscriberRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_download_video(self, job_id: str, body: dict[str, Any]) -> None:
         db = self.app_server.db
+        engine = self.app_server.engine
         job_raw = db.get_job(job_id) if hasattr(db, "get_job") else None
-        if not job_raw:
+        if job_raw is None and hasattr(db, "get_job"):
             self._send_error_json("Job not found", HTTPStatus.NOT_FOUND)
             return
 
-        job = _to_plain(job_raw)
-        url = str(job.get("url") or "").strip()
-        source_type = str(job.get("source_type") or "").strip().lower()
-        source_id = str(job.get("source_id") or job_id).strip()
-        if not url:
-            self._send_error_json("Job has no source URL", HTTPStatus.BAD_REQUEST)
+        method = getattr(engine, "request_video_download", None)
+        if not callable(method):
+            self._send_error_json(
+                "Engine does not support request_video_download",
+                HTTPStatus.NOT_IMPLEMENTED,
+            )
             return
 
-        cfg = self._get_config()
-        courses = _to_plain(db.list_courses()) if hasattr(db, "list_courses") else []
-        courses_by_id = {str(c.get("id") or ""): c for c in courses}
-        videos_dir, _ = self.app_server._video_target_for_job(job, courses_by_id, cfg)
-        course = courses_by_id.get(str(job.get("course_id") or "")) or {}
+        try:
+            res = method(job_id)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
 
-        res = self.app_server.start_video_download(
-            job_id,
-            url=url,
-            source_type=source_type,
-            source_id=source_id,
-            title=str(job.get("title") or ""),
-            seq_num=int(job.get("seq_num") or 0),
-            videos_dir=videos_dir,
-            cfg=cfg,
-            course_name=str(course.get("name") or ""),
-            is_direct=False,
-            open_if_exists=bool(body.get("open_if_exists", True)),
-        )
-        self._send_json(res)
+        if not isinstance(res, dict):
+            self._send_json({"ok": True, "job_id": job_id, "result": res})
+            return
+
+        if res.get("found") is False:
+            self._send_error_json(str(res.get("error") or "Job not found"), HTTPStatus.NOT_FOUND)
+            return
+
+        v_path = str(res.get("video_path") or "")
+        v_status = str(res.get("video_status") or "")
+        v_size = int(res.get("video_size_bytes") or 0)
+
+        if res.get("already_exists") and bool(body.get("open_if_exists", True)):
+            open_dir = str(Path(v_path).parent) if v_path else ""
+            if not open_dir and job_raw is not None:
+                cfg = self._get_config()
+                courses = _to_plain(db.list_courses()) if hasattr(db, "list_courses") else []
+                courses_by_id = {str(c.get("id") or ""): c for c in courses}
+                vdir, _ = self.app_server._video_target_for_job(_to_plain(job_raw), courses_by_id, cfg)
+                open_dir = str(vdir)
+            if open_dir:
+                try:
+                    _open_folder_in_os(open_dir)
+                except Exception:
+                    pass
+
+        video_obj = {
+            "job_id": job_id,
+            "status": v_status or ("done" if res.get("already_exists") else "queued"),
+            "progress": 100.0 if (v_status == "done" or res.get("already_exists")) else 0.0,
+            "speed_bps": 0.0,
+            "path": v_path,
+            "filename": os.path.basename(v_path) if v_path else "",
+            "size_bytes": v_size,
+        }
+        payload = {**res, "video": video_obj}
+        self._send_json(payload)
+
+    def _handle_cancel_video_download(self, job_id: str) -> None:
+        engine = self.app_server.engine
+        method = getattr(engine, "cancel_video_download", None)
+        if not callable(method):
+            self._send_error_json(
+                "Engine does not support cancel_video_download",
+                HTTPStatus.NOT_IMPLEMENTED,
+            )
+            return
+
+        try:
+            res = method(job_id)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+            return
+
+        if not isinstance(res, dict):
+            self._send_json({"ok": True, "cancelled": True, "job_id": job_id, "result": res})
+            return
+
+        if res.get("found") is False:
+            self._send_error_json(str(res.get("error") or "Job not found"), HTTPStatus.NOT_FOUND)
+            return
+
+        v_status = str(res.get("video_status") or "cancelled")
+        payload = {
+            **res,
+            "video": {
+                "job_id": job_id,
+                "status": v_status,
+                "speed_bps": 0.0,
+            },
+        }
+        self._send_json(payload)
 
     def _handle_open_folder(self, body: dict[str, Any]) -> None:
         cfg = self._get_config()

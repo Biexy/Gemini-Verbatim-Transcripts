@@ -537,6 +537,56 @@
   }
   .urls-textarea::placeholder { color: var(--ink-faint); }
 
+  .composer-mode-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 18px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--paper);
+    font-size: 0.79rem;
+    color: var(--ink-secondary);
+    transition: background-color 0.16s ease, color 0.16s ease;
+  }
+  .composer-mode-bar.is-video {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+  .composer-mode-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+  .composer-mode-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--sage);
+    flex-shrink: 0;
+    transition: background-color 0.16s ease;
+  }
+  .composer-mode-bar.is-video .composer-mode-dot {
+    background: var(--accent);
+  }
+  .composer-vq-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 99px;
+    background: var(--surface);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+    font-size: 0.73rem;
+    font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .composer-vq-pill.hidden { display: none; }
+
   .composer-foot {
     display: flex;
     align-items: center;
@@ -607,6 +657,11 @@
     font-weight: 600;
     color: var(--ink-secondary);
     letter-spacing: 0.005em;
+  }
+  .eyebrow-sub {
+    font-size: 0.75rem;
+    font-weight: 400;
+    color: var(--ink-muted);
   }
 
   /* Widget 1: Progress Ring + Live Speed + 4 Micro Pills */
@@ -804,10 +859,85 @@
   .saver-btn[data-mode="balanced"] .saver-dot { background: var(--accent); }
   .saver-btn[data-mode="strict_audio"] .saver-dot { background: var(--amber); }
 
+  .saver-block {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    transition: opacity 0.18s ease;
+  }
+  .saver-block.is-dimmed {
+    opacity: 0.62;
+  }
+  .saver-block.is-dimmed:hover {
+    opacity: 1;
+  }
   .saver-desc {
-    margin-top: -5px;
-    font-size: 0.82rem;
+    margin-top: -3px;
+    font-size: 0.79rem;
     color: var(--ink-muted);
+    line-height: 1.45;
+  }
+
+  .video-quality-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-subtle);
+    transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  }
+  .video-quality-row.is-highlighted {
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+  .vq-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: var(--ink-secondary);
+    white-space: nowrap;
+  }
+  .video-quality-row.is-highlighted .vq-label {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .vq-seg {
+    display: inline-grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 2px;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border-subtle);
+  }
+  .vq-btn {
+    border: none;
+    background: transparent;
+    color: var(--ink-muted);
+    font-size: 0.76rem;
+    font-weight: 500;
+    height: 25px;
+    padding: 0 9px;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.14s, color 0.14s, box-shadow 0.14s;
+  }
+  .vq-btn:hover { color: var(--ink); }
+  .vq-btn.active {
+    background: var(--cta-bg);
+    color: var(--cta-text);
+    font-weight: 600;
+  }
+  [data-theme="dark"] .vq-btn.active {
+    background: var(--accent);
+    color: #ffffff;
   }
 
   .widget-foot-controls {
@@ -1061,6 +1191,27 @@
     background: var(--surface-subtle);
     border: 1px solid var(--border-subtle);
     flex-shrink: 0;
+  }
+  .task-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 21px;
+    padding: 0 7px;
+    border-radius: 5px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .task-tag.is-video {
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+  }
+  .task-tag.is-both {
+    color: var(--sage);
+    background: var(--sage-soft);
+    border: 1px solid var(--sage-border);
   }
 
   .job-subline {
@@ -1500,9 +1651,14 @@
 
   .btn.video-saved,
   .icon-btn.video-saved {
-    color: var(--ok);
-    border-color: color-mix(in srgb, var(--ok) 35%, var(--border));
-    background: color-mix(in srgb, var(--ok) 8%, transparent);
+    color: var(--sage);
+    border-color: var(--sage-border);
+    background: var(--sage-soft);
+  }
+  .btn.video-saved:hover:not(:disabled) {
+    border-color: var(--sage);
+    background: color-mix(in srgb, var(--sage) 15%, transparent);
+    color: var(--sage);
   }
   .btn-video-prog {
     font-size: 11px;
@@ -1510,8 +1666,18 @@
     height: 28px;
     gap: 5px;
     color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
-    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+  }
+  .btn-video-err {
+    color: var(--crimson);
+    border-color: var(--crimson-border);
+    background: var(--crimson-soft);
+  }
+  .btn-video-err:hover:not(:disabled) {
+    border-color: var(--crimson);
+    background: color-mix(in srgb, var(--crimson) 14%, transparent);
+    color: var(--crimson);
   }
   .composer-actions {
     display: flex;
@@ -1545,65 +1711,12 @@
   .cmode-btn.active {
     background: var(--surface);
     color: var(--ink);
+    font-weight: 600;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
   }
-  .direct-video-card {
-    padding: 14px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .direct-video-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-  .direct-video-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 0.85rem;
-    font-weight: 600;
-    color: var(--ink);
-  }
-  .direct-video-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-  .direct-video-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 9px 12px;
-    border-radius: var(--radius-md);
-    background: var(--surface-subtle);
-    border: 1px solid var(--border-subtle);
-  }
-  .direct-video-info {
-    min-width: 0;
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-  .direct-video-name {
-    font-size: 0.82rem;
-    font-weight: 500;
-    color: var(--ink);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .direct-video-meta {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 0.72rem;
-    color: var(--ink-muted);
+  [data-theme="dark"] .cmode-btn.active {
+    background: #262630;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   }
   .sheet-progress-track {
     height: 2px;
@@ -1922,7 +2035,7 @@
           <span id="healthLabel" class="health-label"></span>
         </span>
 
-        <label id="quickModePill" class="mode-pill mode-eco" title="وضع التوفير">
+        <label id="quickModePill" class="mode-pill mode-eco" title="وضع التوفير — لصوت التفريغ فقط">
           <span class="mode-dot" aria-hidden="true"></span>
           <select id="quickModeSelect" class="mode-select" aria-label="وضع التوفير">
             <option value="eco">Eco</option>
@@ -1996,6 +2109,17 @@
         ></textarea>
       </div>
 
+      <div id="composerModeBar" class="composer-mode-bar">
+        <span class="composer-mode-hint">
+          <span class="composer-mode-dot" aria-hidden="true"></span>
+          <span id="composerModeHintText">صوت فقط بأقل استهلاك للإنترنت — بدون تحميل فيديو</span>
+        </span>
+        <span id="composerVqBadge" class="composer-vq-pill hidden" title="جودة تحميل الفيديو MP4 المحددة">
+          <span>جودة الفيديو:</span>
+          <span id="composerVqVal" class="ltr mono">720p</span>
+        </span>
+      </div>
+
       <div class="composer-foot">
         <div class="composer-meta">
           <span id="urlCountTag" class="url-counter tabular">0 روابط</span>
@@ -2013,7 +2137,7 @@
         <div class="composer-actions">
           <div class="composer-mode-seg" role="radiogroup" aria-label="وضع الإضافة">
             <button type="button" class="cmode-btn active" data-cmode="transcribe">تفريغ</button>
-            <button type="button" class="cmode-btn" data-cmode="both">تفريغ + MP4</button>
+            <button type="button" class="cmode-btn" data-cmode="transcribe_video">تفريغ + MP4</button>
             <button type="button" class="cmode-btn" data-cmode="video_only">MP4 فقط</button>
           </div>
           <button id="enqueueBtn" class="btn btn-primary composer-cta" type="submit">
@@ -2074,25 +2198,42 @@
 
       <!-- WIDGET 2: QUICK CONTROL & SAVER -->
       <div class="bento-card widget" aria-label="التحكم السريع ووضع التوفير">
-        <div class="widget-top">
-          <span class="widget-eyebrow">وضع التوفير</span>
-          <button id="activeModelChip" class="model-chip mono ltr" type="button" title="ترتيب نماذج الذكاء الاصطناعي — اضغط للتعديل">
-            <span id="activeModelText">gemini-3.6-flash</span>
-          </button>
+        <div id="audioSaverBlock" class="saver-block">
+          <div class="widget-top">
+            <span class="widget-eyebrow">وضع التوفير <span class="eyebrow-sub">· صوت التفريغ فقط</span></span>
+            <button id="activeModelChip" class="model-chip mono ltr" type="button" title="ترتيب نماذج الذكاء الاصطناعي — اضغط للتعديل">
+              <span id="activeModelText">gemini-3.6-flash</span>
+            </button>
+          </div>
+
+          <div class="saver-seg" role="radiogroup" aria-label="وضع التوفير لصوت التفريغ فقط">
+            <button class="saver-btn active" data-mode="eco" type="button">
+              <span class="saver-dot"></span><span>Eco</span>
+            </button>
+            <button class="saver-btn" data-mode="balanced" type="button">
+              <span class="saver-dot"></span><span>Balanced</span>
+            </button>
+            <button class="saver-btn" data-mode="strict_audio" type="button">
+              <span class="saver-dot"></span><span>Strict</span>
+            </button>
+          </div>
+          <div id="modeSummaryHint" class="saver-desc">لصوت التفريغ فقط: صوت خفيف 32k ورفع مباشر بدون إعادة ترميز</div>
         </div>
 
-        <div class="saver-seg" role="radiogroup" aria-label="وضع التوفير">
-          <button class="saver-btn active" data-mode="eco" type="button">
-            <span class="saver-dot"></span><span>Eco</span>
-          </button>
-          <button class="saver-btn" data-mode="balanced" type="button">
-            <span class="saver-dot"></span><span>Balanced</span>
-          </button>
-          <button class="saver-btn" data-mode="strict_audio" type="button">
-            <span class="saver-dot"></span><span>Strict</span>
-          </button>
+        <div id="videoQualityRow" class="video-quality-row" title="الدقة المستخدمة عند تحميل الفيديو MP4 (مستقلة عن وضع التوفير الصوتي)">
+          <span class="vq-label">
+            <svg class="svg-ico xs" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="2" y="5" width="14" height="14" rx="2"/>
+              <polygon points="22 7 16 12 22 17 22 7"/>
+            </svg>
+            <span>جودة الفيديو</span>
+          </span>
+          <div class="vq-seg" role="radiogroup" aria-label="جودة الفيديو MP4">
+            <button class="vq-btn mono ltr" data-vq="480p" type="button">480p</button>
+            <button class="vq-btn mono ltr active" data-vq="720p" type="button">720p</button>
+            <button class="vq-btn" data-vq="best" type="button">أصلي</button>
+          </div>
         </div>
-        <div id="modeSummaryHint" class="saver-desc">صوت خفيف 32k ورفع مباشر بدون إعادة ترميز</div>
 
         <div class="widget-foot-controls">
           <label class="inline-switch-label" for="quickKeepAudio" title="الاحتفاظ بملفات الصوت (MP3) بجانب التفريغ">
@@ -2112,21 +2253,6 @@
         </div>
       </div>
     </div>
-  </section>
-
-  <!-- DIRECT MP4 DOWNLOADS PANEL (shown only when MP4-only downloads are active/recent) -->
-  <section id="directVideoSection" class="bento-card direct-video-card hidden" aria-label="تحميلات الفيديو MP4">
-    <div class="direct-video-head">
-      <div class="direct-video-title">
-        <svg class="svg-ico sm" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="2"/><polygon points="22 7 16 12 22 17 22 7"/></svg>
-        <span>تحميلات الفيديو المباشرة (MP4)</span>
-      </div>
-      <div class="composer-actions">
-        <button id="openDirectVideosBtn" class="btn btn-subtle btn-sm" type="button">فتح مجلد Videos</button>
-        <button id="clearDirectVideosBtn" class="btn btn-ghost btn-sm" type="button">إخفاء المكتمل</button>
-      </div>
-    </div>
-    <div id="directVideoList" class="direct-video-list"></div>
   </section>
 
   <!-- COURSES STRIP (clickable tactile course chips, synced with #courseFilter) -->
@@ -2310,11 +2436,21 @@
         <div class="settings-group">
           <div class="group-eyebrow">التحميل وتوفير البيانات</div>
           <div class="field">
-            <label for="cfgDownloadMode">وضع التوفير (Download Mode)</label>
+            <label for="cfgDownloadMode">وضع التوفير — صوت التفريغ فقط (Download Mode)</label>
             <select id="cfgDownloadMode" class="select">
-              <option value="eco">Eco — توفير أقصى (صوت 32k ورفع مباشر)</option>
-              <option value="balanced">Balanced — متوازن (صوت 64k مع بديل طارئ)</option>
-              <option value="strict_audio">Strict Audio — صوت فقط صارم بدون فيديو</option>
+              <option value="eco">Eco — توفير أقصى لصوت التفريغ (32k ورفع مباشر)</option>
+              <option value="balanced">Balanced — متوازن لصوت التفريغ (64k مع بديل طارئ)</option>
+              <option value="strict_audio">Strict Audio — صوت تفريغ فقط صارم بدون فيديو تلقائي</option>
+            </select>
+            <span class="field-hint">ينطبق على مهام التفريغ الصوتي فقط؛ تحميل الفيديو MP4 يستخدم جودة الفيديو أدناه.</span>
+          </div>
+
+          <div class="field">
+            <label for="cfgVideoQuality">جودة الفيديو (MP4 Video Quality)</label>
+            <select id="cfgVideoQuality" class="select">
+              <option value="480p">480p — خفيف وموفّر للإنترنت</option>
+              <option value="720p">720p — متوازن وواضح (موصى به)</option>
+              <option value="best">أصلي (أعلى جودة متاحة)</option>
             </select>
           </div>
 
@@ -2414,9 +2550,33 @@
   };
 
   const MODE_META = {
-    eco:          { name: "Eco",      desc: "صوت خفيف 32k ورفع مباشر بدون إعادة ترميز" },
-    balanced:     { name: "Balanced", desc: "صوت 64k متوازن مع بديل طارئ عند الحاجة" },
-    strict_audio: { name: "Strict",   desc: "صوت فقط صارم — يرفض تحميل أي ملفات فيديو" }
+    eco:          { name: "Eco",      desc: "لصوت التفريغ فقط: صوت خفيف 32k ورفع مباشر بدون إعادة ترميز" },
+    balanced:     { name: "Balanced", desc: "لصوت التفريغ فقط: صوت 64k متوازن مع بديل طارئ عند الحاجة" },
+    strict_audio: { name: "Strict",   desc: "لصوت التفريغ فقط: يمنع تحميل الفيديو تلقائياً أثناء التفريغ" }
+  };
+
+  const VIDEO_QUALITY_META = {
+    "480p": { label: "480p", desc: "خفيف وموفّر للإنترنت" },
+    "720p": { label: "720p", desc: "متوازن وواضح" },
+    "best": { label: "أصلي", desc: "أعلى جودة متاحة" }
+  };
+
+  const CMODE_META = {
+    transcribe: {
+      cta: "ابدأ التفريغ",
+      hint: "صوت فقط بأقل استهلاك للإنترنت — بدون تحميل فيديو",
+      usesVideo: false
+    },
+    transcribe_video: {
+      cta: "تفريغ + MP4",
+      hint: "تحميل MP4 مرة واحدة واستخراج الصوت محلياً للتفريغ (بدون تحميل مزدوج)",
+      usesVideo: true
+    },
+    video_only: {
+      cta: "تحميل MP4",
+      hint: "تحميل الفيديو MP4 فقط داخل مجلد Videos مع دعم الإيقاف والاستئناف",
+      usesVideo: true
+    }
   };
 
   const STAGE_MAP = {
@@ -2647,6 +2807,8 @@
 
     const rawMode = (state.config && state.config.download_mode) || "eco";
     const mode = MODE_META[rawMode] ? rawMode : "eco";
+    const rawVq = (state.config && state.config.video_quality) || "720p";
+    const vq = VIDEO_QUALITY_META[rawVq] ? rawVq : "720p";
     const keepAudio = Boolean(state.config && state.config.keep_audio);
 
     $("quickModeSelect").value = mode;
@@ -2657,6 +2819,9 @@
     document.querySelectorAll(".saver-btn[data-mode]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.mode === mode);
     });
+    document.querySelectorAll(".vq-btn[data-vq]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.vq === vq);
+    });
 
     const models = state.config && state.config.models;
     let primaryModel = "gemini-3.6-flash";
@@ -2666,6 +2831,41 @@
       primaryModel = models.split(/[,\n]/)[0].trim();
     }
     $("activeModelText").textContent = primaryModel;
+    renderComposerModeUI();
+  }
+
+  function renderComposerModeUI() {
+    const mode = CMODE_META[state.composerMode] ? state.composerMode : "transcribe";
+    const meta = CMODE_META[mode];
+    const rawVq = (state.config && state.config.video_quality) || "720p";
+    const vq = VIDEO_QUALITY_META[rawVq] ? rawVq : "720p";
+    const vqLabel = VIDEO_QUALITY_META[vq].label;
+
+    document.querySelectorAll(".cmode-btn[data-cmode]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.cmode === mode);
+    });
+
+    const lbl = $("enqueueBtnLabel");
+    if (lbl) lbl.textContent = meta.cta;
+
+    const bar = $("composerModeBar");
+    const hintEl = $("composerModeHintText");
+    const vqBadge = $("composerVqBadge");
+    const vqVal = $("composerVqVal");
+    if (bar) bar.classList.toggle("is-video", meta.usesVideo);
+    if (hintEl) hintEl.textContent = meta.hint;
+    if (vqBadge) vqBadge.classList.toggle("hidden", !meta.usesVideo);
+    if (vqVal) {
+      vqVal.textContent = vqLabel;
+      vqVal.classList.toggle("mono", vq !== "best");
+      vqVal.classList.toggle("ltr", vq !== "best");
+    }
+
+    const vqRow = $("videoQualityRow");
+    if (vqRow) vqRow.classList.toggle("is-highlighted", meta.usesVideo);
+
+    const saverBlock = $("audioSaverBlock");
+    if (saverBlock) saverBlock.classList.toggle("is-dimmed", mode === "video_only");
   }
 
   // Render Courses Strip + Autocomplete + Hidden #courseFilter (memoized to prevent hover flicker)
@@ -2683,7 +2883,7 @@
 
     const nblmBtn = $("openNotebookLMBtn");
     if (nblmBtn) {
-      const hasCourseDone = state.courseFilter !== "all" && allJobs.some((j) => j.course_id === state.courseFilter && j.status === "done");
+      const hasCourseDone = state.courseFilter !== "all" && allJobs.some((j) => j.course_id === state.courseFilter && j.status === "done" && j.task_mode !== "video_only");
       nblmBtn.classList.toggle("hidden", !hasCourseDone);
     }
 
@@ -2882,16 +3082,61 @@
     });
   }
 
-  function getJobStructSig(j) {
+  function getJobVideoState(j) {
     const vdl = state.videoDownloads[j.id] || null;
-    const vStatus = vdl ? (vdl.status || "") : "";
+    const rawJobStatus = (j.video_status || "").toLowerCase();
+    const rawVdlStatus = vdl ? String(vdl.status || "").toLowerCase() : "";
+    let status = rawVdlStatus || rawJobStatus;
+    if (status === "error") status = "failed";
+    if (!status && j.video_path) status = "done";
+
+    const path = (vdl && vdl.path) || j.video_path || "";
+    const sizeBytes = Number((vdl && vdl.size_bytes) || j.video_size_bytes || 0);
+    const error = (vdl && vdl.error) || "";
+    let progress = 0;
+    if (status === "done") {
+      progress = 100;
+    } else if (vdl && vdl.progress !== undefined && vdl.progress !== null) {
+      progress = Number(vdl.progress || 0);
+    } else if ((j.task_mode === "transcribe_video" || j.task_mode === "video_only") && j.status === "downloading") {
+      progress = Number(j.progress || 0);
+    }
+    return {
+      status,
+      progress: Math.max(0, Math.min(100, progress)),
+      path,
+      sizeBytes,
+      error
+    };
+  }
+
+  function getJobStageInfo(j) {
+    const statusKey = j.status || "queued";
+    const stageKey = STAGE_MAP[j.stage] ? j.stage : statusKey;
+    const base = STAGE_MAP[stageKey] || { label: stageKey, kind: "queued" };
+    const taskMode = j.task_mode || "transcribe";
+    if (stageKey === "downloading" && (taskMode === "video_only" || taskMode === "transcribe_video")) {
+      return { label: "تحميل MP4", kind: "active" };
+    }
+    if (stageKey === "converting" && taskMode === "transcribe_video") {
+      return { label: "استخراج الصوت", kind: "active" };
+    }
+    return base;
+  }
+
+  function getJobStructSig(j) {
+    const vState = getJobVideoState(j);
+    const taskMode = j.task_mode || "transcribe";
     const statusKey = j.status || "queued";
     const stageKey = STAGE_MAP[j.stage] ? j.stage : statusKey;
     const showProg = ACTIVE_STATUSES.has(statusKey) || statusKey === "paused" || (statusKey === "failed" && Number(j.progress || 0) > 0);
     return [
+      taskMode,
       statusKey,
       stageKey,
-      vStatus,
+      vState.status,
+      vState.path ? "1" : "0",
+      vState.sizeBytes || 0,
       showProg ? "1" : "0",
       state.courseFilter === "all" ? "all" : "one",
       j.error_message || "",
@@ -2927,20 +3172,20 @@
       metricsEl.innerHTML = metrics.join('<span class="meta-sep">·</span>');
     }
 
-    const vdl = state.videoDownloads[j.id] || null;
-    if (vdl && (vdl.status === "queued" || vdl.status === "downloading")) {
+    const vState = getJobVideoState(j);
+    if (vState.status === "queued" || vState.status === "downloading") {
       const vLbl = row.querySelector(".vdl-pct-label");
       if (vLbl) {
-        const vpct = Math.max(0, Math.min(100, Number(vdl.progress || 0)));
-        vLbl.textContent = vdl.status === "queued" ? "MP4..." : `MP4 ${vpct.toFixed(0)}%`;
+        vLbl.textContent = vState.status === "queued" ? "MP4..." : `MP4 ${vState.progress.toFixed(0)}%`;
       }
     }
   }
 
   function renderJobRow(j, structSig = "") {
+    const taskMode = j.task_mode || "transcribe";
+    const isVideoOnly = taskMode === "video_only";
     const statusKey = j.status || "queued";
-    const stageKey = STAGE_MAP[j.stage] ? j.stage : statusKey;
-    const stInfo = STAGE_MAP[stageKey] || { label: stageKey, kind: "queued" };
+    const stInfo = getJobStageInfo(j);
     const isActive = ACTIVE_STATUSES.has(statusKey);
 
     const rawPct = Number(j.progress || 0);
@@ -2960,8 +3205,19 @@
     const displayTitle = cleanMediaTitle(j.title || j.url || j.id);
 
     const titleEl = statusKey === "done"
-      ? `<button class="job-title job-title-btn" data-act="preview" data-id="${escapeHtml(j.id)}" type="button" title="قراءة التفريغ">${escapeHtml(displayTitle)}</button>`
+      ? (isVideoOnly
+          ? `<button class="job-title job-title-btn" data-act="open_videos" data-id="${escapeHtml(j.id)}" type="button" title="فتح مجلد Videos">${escapeHtml(displayTitle)}</button>`
+          : `<button class="job-title job-title-btn" data-act="preview" data-id="${escapeHtml(j.id)}" type="button" title="قراءة التفريغ">${escapeHtml(displayTitle)}</button>`)
       : `<span class="job-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>`;
+
+    let taskPill = "";
+    if (taskMode === "video_only") {
+      taskPill = '<span class="task-tag is-video">MP4 فقط</span>';
+    } else if (taskMode === "transcribe_video") {
+      taskPill = '<span class="task-tag is-both">تفريغ + MP4</span>';
+    }
+
+    const vState = getJobVideoState(j);
 
     const subParts = [];
     if (courseName && state.courseFilter === "all") {
@@ -2970,22 +3226,23 @@
     if (j.seq_num) {
       subParts.push(`<span class="mono">#${String(j.seq_num).padStart(2, "0")}</span>`);
     }
+    if (isVideoOnly && statusKey === "done" && vState.sizeBytes > 0) {
+      subParts.push(`<span class="mono ltr">${escapeHtml(formatBytes(vState.sizeBytes))}</span>`);
+    }
     if (j.url) {
       subParts.push(`<a class="job-ext-link" href="${escapeHtml(j.url)}" target="_blank" rel="noopener noreferrer" title="فتح الرابط الأصلي">${ICONS.ext}</a>`);
     }
 
-    const vdl = state.videoDownloads[j.id] || null;
     let videoBtn = "";
-    if (j.url) {
-      if (vdl && (vdl.status === "queued" || vdl.status === "downloading")) {
-        const vpct = Math.max(0, Math.min(100, Number(vdl.progress || 0)));
-        const label = vdl.status === "queued" ? "MP4..." : `MP4 ${vpct.toFixed(0)}%`;
+    if (j.url && !isVideoOnly) {
+      if (vState.status === "queued" || vState.status === "downloading") {
+        const label = vState.status === "queued" ? "MP4..." : `MP4 ${vState.progress.toFixed(0)}%`;
         videoBtn = `<button class="btn btn-subtle btn-sm btn-video-prog mono ltr" data-act="cancel_video" data-id="${escapeHtml(j.id)}" type="button" title="جاري تحميل الفيديو MP4 — اضغط لإيقاف التحميل">${ICONS.video}<span class="vdl-pct-label">${label}</span><span>×</span></button>`;
-      } else if (vdl && vdl.status === "done") {
-        const sizeLabel = vdl.size_bytes ? ` (${formatBytes(vdl.size_bytes)})` : "";
+      } else if (vState.status === "done") {
+        const sizeLabel = vState.sizeBytes ? ` (${formatBytes(vState.sizeBytes)})` : "";
         videoBtn = `<button class="btn btn-subtle btn-sm video-saved ltr" data-act="download_video" data-id="${escapeHtml(j.id)}" type="button" title="الفيديو MP4 محفوظ${sizeLabel} — اضغط لفتح مجلد Videos">${ICONS.video}<span>MP4 ✓</span></button>`;
-      } else if (vdl && vdl.status === "error") {
-        videoBtn = `<button class="btn btn-ghost btn-sm ltr" style="color:var(--crimson);border-color:var(--crimson);" data-act="download_video" data-id="${escapeHtml(j.id)}" type="button" title="فشل تحميل الفيديو: ${escapeHtml(vdl.error || "خطأ")} — اضغط لإعادة المحاولة">${ICONS.video}<span>MP4 !</span></button>`;
+      } else if (vState.status === "failed") {
+        videoBtn = `<button class="btn btn-ghost btn-sm btn-video-err ltr" data-act="download_video" data-id="${escapeHtml(j.id)}" type="button" title="فشل تحميل الفيديو: ${escapeHtml(vState.error || "خطأ")} — اضغط لإعادة المحاولة">${ICONS.video}<span>MP4 !</span></button>`;
       } else {
         videoBtn = `<button class="btn btn-ghost btn-sm ltr" data-act="download_video" data-id="${escapeHtml(j.id)}" type="button" title="تحميل الفيديو MP4">${ICONS.video}<span>MP4</span></button>`;
       }
@@ -3005,10 +3262,17 @@
       if (videoBtn) actions.push(videoBtn);
       actions.push(`<button class="icon-btn sm danger" data-act="delete" data-id="${escapeHtml(j.id)}" type="button" title="حذف">${ICONS.trash}</button>`);
     } else if (statusKey === "done") {
-      actions.push(`<button class="btn btn-subtle btn-sm" data-act="preview" data-id="${escapeHtml(j.id)}" type="button">${ICONS.book}<span>قراءة</span></button>`);
-      if (videoBtn) actions.push(videoBtn);
-      actions.push(`<button class="icon-btn sm" data-act="retry" data-id="${escapeHtml(j.id)}" type="button" title="إعادة التفريغ">${ICONS.retry}</button>`);
-      actions.push(`<button class="icon-btn sm danger" data-act="delete" data-id="${escapeHtml(j.id)}" type="button" title="حذف">${ICONS.trash}</button>`);
+      if (isVideoOnly) {
+        const sizeTip = vState.sizeBytes ? ` (${formatBytes(vState.sizeBytes)})` : "";
+        actions.push(`<button class="btn btn-subtle btn-sm video-saved" data-act="open_videos" data-id="${escapeHtml(j.id)}" type="button" title="فتح مجلد Videos${sizeTip}">${ICONS.folder}<span>فتح Videos</span></button>`);
+        actions.push(`<button class="icon-btn sm" data-act="retry" data-id="${escapeHtml(j.id)}" type="button" title="إعادة تحميل الفيديو">${ICONS.retry}</button>`);
+        actions.push(`<button class="icon-btn sm danger" data-act="delete" data-id="${escapeHtml(j.id)}" type="button" title="حذف">${ICONS.trash}</button>`);
+      } else {
+        actions.push(`<button class="btn btn-subtle btn-sm" data-act="preview" data-id="${escapeHtml(j.id)}" type="button">${ICONS.book}<span>قراءة</span></button>`);
+        if (videoBtn) actions.push(videoBtn);
+        actions.push(`<button class="icon-btn sm" data-act="retry" data-id="${escapeHtml(j.id)}" type="button" title="إعادة التفريغ">${ICONS.retry}</button>`);
+        actions.push(`<button class="icon-btn sm danger" data-act="delete" data-id="${escapeHtml(j.id)}" type="button" title="حذف">${ICONS.trash}</button>`);
+      }
     }
 
     const metrics = [];
@@ -3035,6 +3299,7 @@
             <div class="job-title-line">
               ${titleEl}
               <span class="source-tag ltr">${sourceLabel}</span>
+              ${taskPill}
             </div>
             ${subParts.length ? `<div class="job-subline">${subParts.join('<span class="meta-sep">·</span>')}</div>` : ""}
           </div>
@@ -3078,85 +3343,10 @@
       }
       renderHeaderAndControls();
       renderCourses();
-      renderDirectVideos();
       renderStatsAndQueue();
     } catch (err) {
       toast(`تعذر جلب الحالة: ${err.message}`, "err");
     }
-  }
-
-  function renderDirectVideos() {
-    const sec = $("directVideoSection");
-    const listEl = $("directVideoList");
-    if (!sec || !listEl) return;
-    const items = Object.values(state.videoDownloads || {}).filter((v) => v && v.is_direct);
-    if (!items.length) {
-      sec.classList.add("hidden");
-      if (listEl.children.length) listEl.innerHTML = "";
-      return;
-    }
-    sec.classList.remove("hidden");
-
-    const existingMap = new Map();
-    for (const child of Array.from(listEl.children)) {
-      const vid = child.getAttribute("data-vdl-id");
-      if (vid) existingMap.set(vid, child);
-    }
-    const keepIds = new Set(items.map((v) => v.job_id));
-    for (const [vid, el] of existingMap.entries()) {
-      if (!keepIds.has(vid)) {
-        el.remove();
-        existingMap.delete(vid);
-      }
-    }
-
-    items.forEach((v, idx) => {
-      const pct = Math.max(0, Math.min(100, Number(v.progress || 0)));
-      const isRun = v.status === "queued" || v.status === "downloading";
-      const spd = isRun && v.speed_bps ? formatSpeed(v.speed_bps) : "";
-      const sz = v.size_bytes ? formatBytes(v.size_bytes) : "";
-      let stText = "في الانتظار";
-      if (v.status === "downloading") stText = `جاري التحميل ${pct.toFixed(0)}%${spd ? " · " + spd : ""}`;
-      else if (v.status === "done") stText = `مكتمل ✓${sz ? " · " + sz : ""}`;
-      else if (v.status === "cancelled") stText = "تم إيقاف التحميل";
-      else if (v.status === "error") stText = `فشل: ${v.error || "خطأ"}`;
-
-      const sig = `${v.status}|${v.error || ""}`;
-      let row = existingMap.get(v.job_id);
-      if (!row || row.getAttribute("data-vdl-sig") !== sig) {
-        const actionBtn = isRun
-          ? `<button class="btn btn-ghost btn-sm" data-vdl-cancel="${escapeHtml(v.job_id)}" type="button" title="إيقاف التحميل">${ICONS.cancel}<span>إيقاف</span></button>`
-          : (v.status === "done"
-              ? `<button class="btn btn-subtle btn-sm video-saved" data-vdl-open="${escapeHtml(v.videos_dir || "")}" type="button">${ICONS.folder}<span>فتح</span></button>`
-              : "");
-        const tmp = document.createElement("div");
-        tmp.innerHTML = `
-          <div class="direct-video-row" data-vdl-id="${escapeHtml(v.job_id)}" data-vdl-sig="${escapeHtml(sig)}">
-            <div class="direct-video-info">
-              <div class="direct-video-name">${escapeHtml(v.title || v.filename || "Video")}</div>
-              <div class="direct-video-meta">
-                ${v.course_name ? `<span>${escapeHtml(v.course_name)}</span><span>·</span>` : ""}
-                <span class="direct-video-status mono ltr">${escapeHtml(stText)}</span>
-              </div>
-              ${isRun ? `<div class="progress-track"><div class="progress-fill" style="width:${pct.toFixed(1)}%"></div></div>` : ""}
-            </div>
-            <div>${actionBtn}</div>
-          </div>
-        `.trim();
-        const nextRow = tmp.firstElementChild;
-        if (row) row.replaceWith(nextRow);
-        row = nextRow;
-        existingMap.set(v.job_id, row);
-      } else {
-        const stEl = row.querySelector(".direct-video-status");
-        if (stEl) stEl.textContent = stText;
-        const fillEl = row.querySelector(".progress-fill");
-        if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
-      }
-
-      const cur = listEl.children[idx];
-      if (cur !== row) listEl.insertBefore(row, cur || null);
-    });
   }
 
   let renderScheduled = false;
@@ -3167,7 +3357,6 @@
       renderScheduled = false;
       renderHeaderAndControls();
       renderCourses();
-      renderDirectVideos();
       renderStatsAndQueue();
     });
   }
@@ -3183,6 +3372,7 @@
         state.jobsById.clear();
         for (const j of data.jobs) state.jobsById.set(j.id, j);
       }
+      if (data.video_downloads) state.videoDownloads = data.video_downloads;
       if (data.online !== undefined) state.online = Boolean(data.online);
       scheduleRender();
       return;
@@ -3211,7 +3401,10 @@
 
     if (type === "job_deleted") {
       const jid = data.job_id || data.id;
-      if (jid) state.jobsById.delete(jid);
+      if (jid) {
+        state.jobsById.delete(jid);
+        delete state.videoDownloads[jid];
+      }
       scheduleRender();
       return;
     }
@@ -3231,11 +3424,23 @@
       if (jid) {
         const prev = state.videoDownloads[jid];
         state.videoDownloads[jid] = data;
+        const job = state.jobsById.get(jid);
+        if (job) {
+          const normStatus = data.status === "error" ? "failed" : (data.status || job.video_status || "");
+          state.jobsById.set(jid, {
+            ...job,
+            video_status: normStatus,
+            video_path: data.path || job.video_path || "",
+            video_size_bytes: data.size_bytes || job.video_size_bytes || 0
+          });
+        }
+        const isErr = data.status === "error" || data.status === "failed";
+        const prevWasErr = prev && (prev.status === "error" || prev.status === "failed");
         if (data.status === "done" && (!prev || prev.status !== "done")) {
           const sz = data.size_bytes ? ` (${formatBytes(data.size_bytes)})` : "";
           toast(`تم تحميل الفيديو: ${data.filename || "MP4"}${sz}`);
           addLog(`تم حفظ الفيديو MP4: ${data.filename || jid}${sz}`, "info");
-        } else if (data.status === "error" && (!prev || prev.status !== "error")) {
+        } else if (isErr && !prevWasErr) {
           toast(`فشل تحميل الفيديو: ${data.error || "خطأ غير معروف"}`, "err");
           addLog(`فشل تحميل الفيديو (${data.filename || jid}): ${data.error || ""}`, "error");
         }
@@ -3252,7 +3457,19 @@
     const jobObj = data.job || (data.id ? data : (data.job_id ? { id: data.job_id, ...data } : null));
     if (jobObj && jobObj.id) {
       const prev = state.jobsById.get(jobObj.id) || {};
-      state.jobsById.set(jobObj.id, { ...prev, ...jobObj });
+      const merged = { ...prev, ...jobObj };
+      state.jobsById.set(jobObj.id, merged);
+      if (merged.video_status !== undefined && state.videoDownloads[jobObj.id]) {
+        const curVdl = state.videoDownloads[jobObj.id];
+        if (merged.video_status && merged.video_status !== "downloading") {
+          state.videoDownloads[jobObj.id] = {
+            ...curVdl,
+            status: merged.video_status,
+            path: merged.video_path || curVdl.path || "",
+            size_bytes: merged.video_size_bytes || curVdl.size_bytes || 0
+          };
+        }
+      }
       scheduleRender();
     }
   }
@@ -3338,13 +3555,6 @@
     }
   });
 
-  $("urlsInput").addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-      e.preventDefault();
-      $("enqueueForm").requestSubmit();
-    }
-  });
-
   // Footer Logs Toggle
   $("toggleLogsBtn").addEventListener("click", () => {
     const open = $("logPanel").classList.toggle("open");
@@ -3355,7 +3565,7 @@
     renderLogs();
   });
 
-  // Quick Download Mode + Keep Audio Actions (synced between Top Bar & Bento Widget)
+  // Quick Download Mode + Video Quality + Keep Audio Actions (synced between Top Bar & Bento Widget)
   async function updateDownloadMode(mode) {
     try {
       const res = await api("/api/settings", {
@@ -3364,10 +3574,26 @@
       });
       if (res.config) state.config = res.config;
       renderHeaderAndControls();
-      toast(`تم التبديل إلى وضع ${(MODE_META[mode] && MODE_META[mode].name) || mode}`);
+      toast(`تم التبديل إلى وضع ${(MODE_META[mode] && MODE_META[mode].name) || mode} لصوت التفريغ`);
     } catch (err) {
       renderHeaderAndControls();
       toast(`تعذر تغيير الوضع: ${err.message}`, "err");
+    }
+  }
+
+  async function updateVideoQuality(quality) {
+    try {
+      const res = await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ video_quality: quality })
+      });
+      if (res.config) state.config = res.config;
+      renderHeaderAndControls();
+      const lbl = (VIDEO_QUALITY_META[quality] && VIDEO_QUALITY_META[quality].label) || quality;
+      toast(`تم ضبط جودة الفيديو إلى ${lbl}`);
+    } catch (err) {
+      renderHeaderAndControls();
+      toast(`تعذر تحديث جودة الفيديو: ${err.message}`, "err");
     }
   }
 
@@ -3378,6 +3604,14 @@
       const mode = btn.dataset.mode;
       if ((state.config && state.config.download_mode) === mode) return;
       updateDownloadMode(mode);
+    });
+  });
+
+  document.querySelectorAll(".vq-btn[data-vq]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const q = btn.dataset.vq;
+      if (((state.config && state.config.video_quality) || "720p") === q) return;
+      updateVideoQuality(q);
     });
   });
 
@@ -3406,6 +3640,7 @@
     $("cfgDownloadWorkers").value = c.download_workers ?? 3;
     $("cfgTranscribeWorkers").value = c.transcribe_workers ?? 1;
     $("cfgDownloadMode").value = c.download_mode || "eco";
+    $("cfgVideoQuality").value = c.video_quality || "720p";
     $("cfgBitrate").value = c.audio_bitrate || "64k";
     $("cfgProxy").value = c.proxy || "";
     $("cfgKeepAudio").checked = Boolean(c.keep_audio);
@@ -3424,6 +3659,7 @@
       download_workers: Number($("cfgDownloadWorkers").value),
       transcribe_workers: Number($("cfgTranscribeWorkers").value),
       download_mode: $("cfgDownloadMode").value,
+      video_quality: $("cfgVideoQuality").value,
       audio_bitrate: $("cfgBitrate").value,
       proxy: $("cfgProxy").value.trim(),
       keep_audio: $("cfgKeepAudio").checked
@@ -3444,25 +3680,20 @@
     }
   });
 
-  // Composer Mode Selector (Transcribe / Transcribe + MP4 / MP4 Only)
-  const CMODE_LABELS = {
-    transcribe: "ابدأ التفريغ",
-    both: "تفريغ + MP4",
-    video_only: "تحميل MP4"
-  };
+  // Composer Mode Selector (transcribe / transcribe_video / video_only)
   document.querySelectorAll(".cmode-btn[data-cmode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const m = btn.dataset.cmode;
+      if (!CMODE_META[m]) return;
       state.composerMode = m;
-      document.querySelectorAll(".cmode-btn[data-cmode]").forEach((b) => b.classList.toggle("active", b.dataset.cmode === m));
-      const lbl = $("enqueueBtnLabel");
-      if (lbl) lbl.textContent = CMODE_LABELS[m] || "ابدأ التفريغ";
+      renderComposerModeUI();
     });
   });
 
   async function confirmAndCancelVideo(dlId) {
+    const job = state.jobsById.get(dlId);
     const item = state.videoDownloads[dlId];
-    const name = (item && (item.title || item.filename)) ? item.title || item.filename : "الفيديو";
+    const name = (job && cleanMediaTitle(job.title)) || (item && (item.title || item.filename)) || "الفيديو";
     const ok = await askConfirm("إيقاف تحميل الفيديو", `هل أنت متأكد من إيقاف تحميل "${name}" وحذف الملف المؤقت؟`, "تأكيد الإيقاف");
     if (!ok) return;
     try {
@@ -3471,6 +3702,10 @@
         body: "{}"
       });
       if (res.video) state.videoDownloads[dlId] = res.video;
+      if (res.job && res.job.id) {
+        const prev = state.jobsById.get(res.job.id) || {};
+        state.jobsById.set(res.job.id, { ...prev, ...res.job });
+      }
       scheduleRender();
       toast("تم إيقاف تحميل الفيديو", "warn");
     } catch (err) {
@@ -3478,85 +3713,29 @@
     }
   }
 
-  $("directVideoList").addEventListener("click", async (e) => {
-    const cancelBtn = e.target.closest("button[data-vdl-cancel]");
-    if (cancelBtn) {
-      await confirmAndCancelVideo(cancelBtn.dataset.vdlCancel);
-      return;
-    }
-    const openBtn = e.target.closest("button[data-vdl-open]");
-    if (openBtn) {
-      try {
-        const vdir = openBtn.dataset.vdlOpen;
-        await api("/api/open_folder", { method: "POST", body: JSON.stringify(vdir ? { videos_dir: vdir } : {}) });
-      } catch (err) { toast(`تعذر فتح المجلد: ${err.message}`, "err"); }
-    }
-  });
-
-  $("openDirectVideosBtn").addEventListener("click", async () => {
-    const first = Object.values(state.videoDownloads || {}).find((v) => v && v.is_direct && v.videos_dir);
-    try {
-      await api("/api/open_folder", {
-        method: "POST",
-        body: JSON.stringify(first ? { videos_dir: first.videos_dir } : {})
-      });
-    } catch (err) { toast(`تعذر فتح المجلد: ${err.message}`, "err"); }
-  });
-
-  $("clearDirectVideosBtn").addEventListener("click", () => {
-    for (const [k, v] of Object.entries(state.videoDownloads || {})) {
-      if (v && v.is_direct && v.status !== "queued" && v.status !== "downloading") {
-        delete state.videoDownloads[k];
-      }
-    }
-    renderDirectVideos();
-  });
-
-  // Enqueue Form
+  // Enqueue Form (unified POST /api/enqueue for transcribe, transcribe_video, video_only)
   $("enqueueForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const course_name = $("courseInput").value.trim();
     const urls_text = $("urlsInput").value.trim();
     if (!course_name || !urls_text) return;
 
-    const mode = state.composerMode || "transcribe";
+    const task_mode = CMODE_META[state.composerMode] ? state.composerMode : "transcribe";
     const btn = $("enqueueBtn");
     const originalHtml = btn.innerHTML;
     btn.disabled = true;
-    btn.textContent = mode === "video_only" ? "جاري تحضير الفيديو..." : "جاري التحليل...";
+    btn.textContent = task_mode === "video_only" ? "جاري تحضير الفيديو..." : "جاري التحليل...";
     try {
-      if (mode === "video_only") {
-        const res = await api("/api/download_videos", {
-          method: "POST",
-          body: JSON.stringify({ course_name, urls_text })
-        });
-        for (const v of (res.videos || [])) {
-          if (v && v.job_id) state.videoDownloads[v.job_id] = v;
-        }
-        $("urlsInput").value = "";
-        updateUrlCounter();
-        renderDirectVideos();
-        const started = res.started || 0;
-        const existing = res.existing || 0;
-        if (started > 0) {
-          toast(`بدأ تحميل ${started} فيديو MP4 في مجلد Videos${existing ? ` (${existing} محفوظ مسبقاً)` : ""}`);
-        } else if (existing > 0) {
-          toast(`جميع الفيديوهات (${existing}) محفوظة مسبقاً في مجلد Videos`, "warn");
-        } else {
-          toast("لا توجد فيديوهات جديدة للتحميل", "warn");
-        }
-        return;
-      }
-
       const res = await api("/api/enqueue", {
         method: "POST",
         body: JSON.stringify({
           course_name,
           urls_text,
-          also_download_video: mode === "both"
+          task_mode
         })
       });
       const added = res.added ?? (res.jobs ? res.jobs.length : 0);
+      const upgraded = res.upgraded ?? 0;
       const skipped = res.skipped ?? 0;
       const skippedDup = res.skipped_duplicates ?? 0;
       const skippedExist = res.skipped_existing ?? 0;
@@ -3564,25 +3743,44 @@
       const errors = errList.length;
 
       const reasons = [];
+      if (upgraded > 0 && added > 0) reasons.push(`ترقية ${upgraded} لتحميل MP4`);
       if (skippedDup > 0) reasons.push(skippedDup === 1 ? "مكرر في القائمة" : `${skippedDup} مكررة في القائمة`);
-      if (skippedExist > 0) reasons.push(skippedExist === 1 ? "ملف التفريغ مكتمل مسبقاً على القرص" : `${skippedExist} مكتملة مسبقاً على القرص`);
+      if (skippedExist > 0) {
+        reasons.push(
+          task_mode === "video_only"
+            ? (skippedExist === 1 ? "محفوظ مسبقاً في Videos" : `${skippedExist} محفوظة مسبقاً في Videos`)
+            : (skippedExist === 1 ? "ملف التفريغ مكتمل مسبقاً على القرص" : `${skippedExist} مكتملة مسبقاً على القرص`)
+        );
+      }
       if (skipped > 0 && skippedDup === 0 && skippedExist === 0) reasons.push(`تخطي ${skipped}`);
       if (errors > 0) reasons.push(errors === 1 ? `خطأ: ${errList[0]}` : `${errors} أخطاء`);
 
-      let msg = "";
       if (added > 0) {
-        msg = `تمت إضافة ${added} محاضرة${reasons.length ? ` (${reasons.join(" · ")})` : ""}`;
-        toast(msg, "ok");
+        const prefix = task_mode === "video_only"
+          ? `تمت إضافة ${added} فيديو MP4 لقائمة التحميل`
+          : (task_mode === "transcribe_video"
+              ? `تمت إضافة ${added} محاضرة (تفريغ + MP4)`
+              : `تمت إضافة ${added} محاضرة`);
+        toast(`${prefix}${reasons.length ? ` (${reasons.join(" · ")})` : ""}`);
+        $("urlsInput").value = "";
+        updateUrlCounter();
+      } else if (upgraded > 0) {
+        toast(`بدأ تحميل فيديو MP4 لـ ${upgraded} محاضرة موجودة مسبقاً${reasons.length ? ` (${reasons.join(" · ")})` : ""}`);
         $("urlsInput").value = "";
         updateUrlCounter();
       } else if (errors > 0 && skipped === 0) {
         toast(`تعذر تحليل الرابط: ${errList[0]}`, "err");
       } else if (skippedDup === 1 && skippedExist === 0 && errors === 0) {
-        toast("هذا الرابط مضاف مسبقاً في نفس المادة — اضغط زر الإعادة بجانبه إذا أردت إعادة تفريغه", "warn");
+        toast("هذا الرابط مضاف مسبقاً في نفس المادة — اضغط زر الإعادة بجانبه إذا أردت إعادة تشغيله", "warn");
       } else if (skippedExist === 1 && skippedDup === 0 && errors === 0) {
-        toast("ملف التفريغ لهذه المحاضرة مكتمل ومحفوظ مسبقاً على جهازك", "warn");
+        toast(
+          task_mode === "video_only"
+            ? "هذا الفيديو محفوظ مسبقاً في مجلد Videos"
+            : "ملف التفريغ لهذه المحاضرة مكتمل ومحفوظ مسبقاً على جهازك",
+          "warn"
+        );
       } else {
-        toast(`لم تُضف محاضرات جديدة${reasons.length ? ` — ${reasons.join(" · ")}` : ""}`, "warn");
+        toast(`لم تُضف مهام جديدة${reasons.length ? ` — ${reasons.join(" · ")}` : ""}`, "warn");
       }
       await loadState();
     } catch (err) {
@@ -3590,6 +3788,7 @@
     } finally {
       btn.disabled = false;
       btn.innerHTML = originalHtml;
+      renderComposerModeUI();
     }
   });
 
@@ -3674,14 +3873,24 @@
       } else if (act === "delete") {
         const j = state.jobsById.get(id);
         const title = j ? cleanMediaTitle(j.title) : "هذه المحاضرة";
-        const ok = await askConfirm("حذف المحاضرة من القائمة", `هل تريد حذف "${title}" من القائمة؟ (لن يتم حذف ملف التفريغ المحفوظ على جهازك).`, "حذف");
+        const savedNote = j && j.task_mode === "video_only"
+          ? "لن يتم حذف ملف الفيديو المحفوظ على جهازك"
+          : "لن يتم حذف ملف التفريغ المحفوظ على جهازك";
+        const ok = await askConfirm("حذف المهمة من القائمة", `هل تريد حذف "${title}" من القائمة؟ (${savedNote}).`, "حذف");
         if (!ok) return;
         await api(`/api/jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
         state.jobsById.delete(id);
+        delete state.videoDownloads[id];
         renderCourses();
         renderStatsAndQueue();
       } else if (act === "preview") {
         await openTranscriptPreview(id);
+      } else if (act === "open_videos") {
+        const j = state.jobsById.get(id);
+        const payload = j && j.course_id
+          ? { course_id: j.course_id, subfolder: "Videos" }
+          : { subfolder: "Videos" };
+        await api("/api/open_folder", { method: "POST", body: JSON.stringify(payload) });
       } else if (act === "download_video") {
         const res = await api(`/api/jobs/${encodeURIComponent(id)}/download_video`, {
           method: "POST",
@@ -3689,10 +3898,14 @@
         });
         if (res.video) {
           state.videoDownloads[id] = res.video;
-          scheduleRender();
         }
+        if (res.job && res.job.id) {
+          const prev = state.jobsById.get(res.job.id) || {};
+          state.jobsById.set(res.job.id, { ...prev, ...res.job });
+        }
+        scheduleRender();
         if (res.already_exists) {
-          toast(`الفيديو محفوظ مسبقاً — تم فتح مجلد Videos`);
+          toast("الفيديو محفوظ مسبقاً — تم فتح مجلد Videos");
         } else if (res.already_running) {
           toast("جاري تحميل الفيديو بالفعل...");
         } else {
@@ -3948,7 +4161,7 @@
 
   function getCompletedNavList() {
     const list = [...state.jobsById.values()].filter((j) => {
-      if (j.status !== "done") return false;
+      if (j.status !== "done" || j.task_mode === "video_only") return false;
       if (state.courseFilter !== "all" && j.course_id !== state.courseFilter) return false;
       return true;
     });
@@ -4099,6 +4312,7 @@
   // Boot
   applyReaderFontSize();
   updateUrlCounter();
+  renderComposerModeUI();
   loadState();
   connectSSE();
 })();

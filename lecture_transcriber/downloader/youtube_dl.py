@@ -26,6 +26,13 @@ STRICT_AUDIO_FORMAT = "bestaudio[abr<=96]/bestaudio/ba"
 PRIMARY_AUDIO_FORMAT = ECO_AUDIO_FORMAT
 FALLBACK_AUDIO_FORMAT = "18/ba/b"
 
+VIDEO_QUALITY_FORMATS: dict[str, str] = {
+    "480p": "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/18/best",
+    "720p": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/18/best",
+    "best": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+}
+FALLBACK_VIDEO_FORMAT = "best[ext=mp4]/18/best"
+
 _FALLBACK_TRIGGER_MARKERS = (
     "403",
     "forbidden",
@@ -447,4 +454,249 @@ def download_youtube_audio(
     raise DownloadError(
         f"فشل تحميل الصوت من يوتيوب بعد {max_attempts} محاولات / "
         f"YouTube audio download failed for {source_id}: {last_error}"
+    ) from last_error
+
+
+def _resolve_video_quality(video_quality: str | None, cfg: AppConfig) -> str:
+    vq = str(video_quality or getattr(cfg, "video_quality", "720p") or "720p").strip().lower()
+    return vq if vq in VIDEO_QUALITY_FORMATS else "720p"
+
+
+def _build_video_ydl_profiles(
+    out_tmpl: str,
+    cfg: AppConfig,
+    video_quality: str,
+    progress_hook: Callable[[dict[str, Any]], None],
+    postprocessor_hook: Callable[[dict[str, Any]], None],
+    logger: _QuietYtdlpLogger,
+) -> list[dict[str, Any]]:
+    """Build ordered yt-dlp option profiles for MP4 video download with resilient fallback."""
+    vq = _resolve_video_quality(video_quality, cfg)
+    video_fmt = VIDEO_QUALITY_FORMATS[vq]
+
+    common: dict[str, Any] = {
+        "outtmpl": out_tmpl,
+        "merge_output_format": "mp4",
+        "continuedl": True,
+        "concurrent_fragment_downloads": 4,
+        "retries": 10,
+        "fragment_retries": 10,
+        "file_access_retries": 5,
+        "socket_timeout": cfg.socket_timeout,
+        "http_chunk_size": 1048576,  # 1MB chunks to bypass YouTube throttling
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "progress_hooks": [progress_hook],
+        "postprocessor_hooks": [postprocessor_hook],
+        "logger": logger,
+    }
+    if cfg.proxy:
+        common["proxy"] = cfg.proxy
+
+    profile_default = dict(common)
+    profile_default["format"] = video_fmt
+
+    profile_android_ios = dict(common)
+    profile_android_ios["format"] = video_fmt
+    profile_android_ios["extractor_args"] = {"youtube": {"player_client": ["android", "ios"]}}
+
+    profile_tv_web = dict(common)
+    profile_tv_web["format"] = video_fmt
+    profile_tv_web["extractor_args"] = {
+        "youtube": {"player_client": ["tv_embedded", "web_safari", "web"]}
+    }
+
+    profile_fallback = dict(common)
+    profile_fallback["format"] = FALLBACK_VIDEO_FORMAT
+    profile_fallback["extractor_args"] = {"youtube": {"player_client": ["android", "web"]}}
+
+    return [
+        profile_default,
+        profile_android_ios,
+        profile_tv_web,
+        profile_fallback,
+    ]
+
+
+def download_youtube_video(
+    url: str,
+    source_id: str,
+    temp_dir: str | Path,
+    config: AppConfig | None = None,
+    video_quality: str = "720p",
+    progress_cb: Callable[[float, float, float | None, int, int], Any] | None = None,
+    cancel_event: threading.Event | None = None,
+    pause_event: threading.Event | None = None,
+    on_status: Callable[..., Any] | None = None,
+) -> str:
+    """Download a YouTube video as MP4 with resume, quality selection, fallback, and outage recovery.
+
+    Args:
+        url: YouTube video URL.
+        source_id: Video identifier used for naming temp/partial files.
+        temp_dir: Directory to store partial and completed MP4 video files.
+        config: ``AppConfig`` instance (uses defaults if omitted).
+        video_quality: Target quality (``'480p'``, ``'720p'``, or ``'best'``).
+        progress_cb: Optional callback ``(progress_pct, speed_bps, eta_sec, downloaded_bytes, total_bytes)``.
+        cancel_event: Setting aborts download and cleans ``.part`` files with ``DownloadCancelledError``.
+        pause_event: Setting pauses download and preserves ``.part`` files with ``DownloadPausedError``.
+        on_status: Optional status callback passed to ``wait_for_internet``.
+
+    Returns:
+        Absolute path string to the downloaded MP4 video file.
+    """
+    cfg = config or AppConfig()
+    out_dir = Path(temp_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = clean_filename(source_id or "youtube_video", max_length=80)
+    out_tmpl = str(out_dir / f"{safe_id}.%(ext)s")
+
+    recorded_file: dict[str, str | None] = {"path": None, "merged_path": None}
+
+    def _progress_hook(d: dict[str, Any]) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelledError("تم إلغاء تحميل الفيديو / Video download cancelled")
+        if pause_event is not None and pause_event.is_set():
+            raise DownloadPausedError("تم إيقاف تحميل الفيديو مؤقتاً / Video download paused")
+
+        status = d.get("status")
+        if status == "finished":
+            if d.get("filename"):
+                recorded_file["path"] = str(d["filename"])
+            total = int(d.get("total_bytes") or d.get("downloaded_bytes") or 0)
+            if progress_cb:
+                try:
+                    progress_cb(100.0, float(d.get("speed") or 0.0), 0.0, total, total)
+                except Exception:
+                    pass
+            return
+
+        if status == "downloading":
+            downloaded = int(d.get("downloaded_bytes") or 0)
+            total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
+            speed = float(d.get("speed") or 0.0)
+            eta = d.get("eta")
+            eta_val = float(eta) if isinstance(eta, (int, float)) else None
+            pct = min(100.0, (downloaded / total) * 100.0) if total > 0 else 0.0
+            if progress_cb:
+                try:
+                    progress_cb(pct, speed, eta_val, downloaded, total)
+                except Exception:
+                    pass
+
+    def _postprocessor_hook(d: dict[str, Any]) -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise DownloadCancelledError("تم إلغاء تحميل الفيديو / Video download cancelled")
+        if d.get("status") == "finished":
+            info_dict = d.get("info_dict")
+            if isinstance(info_dict, dict):
+                fp = info_dict.get("filepath") or info_dict.get("_filename")
+                if fp:
+                    recorded_file["merged_path"] = str(fp)
+
+    vq = _resolve_video_quality(video_quality, cfg)
+    dummy_logger = _QuietYtdlpLogger()
+    profile_count = len(
+        _build_video_ydl_profiles(
+            out_tmpl, cfg, vq, _progress_hook, _postprocessor_hook, dummy_logger
+        )
+    )
+    raw_retries = int(cfg.max_retries)
+    max_attempts = max(profile_count, raw_retries + 1) if raw_retries >= 1 else 1
+    profile_index = 0
+    attempt = 0
+    last_error: Exception | None = None
+
+    try:
+        while attempt < max_attempts:
+            _check_control_events(cancel_event, pause_event)
+            _wait_for_network_or_control(cancel_event, pause_event, on_status=on_status)
+
+            logger = _QuietYtdlpLogger()
+            profiles = _build_video_ydl_profiles(
+                out_tmpl, cfg, vq, _progress_hook, _postprocessor_hook, logger
+            )
+            last_profile_idx = len(profiles) - 1
+            opts = profiles[min(profile_index, last_profile_idx)]
+
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(url, download=True)
+                    if isinstance(info, dict):
+                        req_dls = info.get("requested_downloads") or []
+                        if req_dls and isinstance(req_dls[0], dict) and req_dls[0].get("filepath"):
+                            recorded_file["merged_path"] = str(req_dls[0]["filepath"])
+                        elif not recorded_file["merged_path"] and not recorded_file["path"]:
+                            try:
+                                recorded_file["path"] = ydl.prepare_filename(info)
+                            except Exception:
+                                pass
+
+                # Prefer exact merged MP4 output path first
+                preferred_mp4 = out_dir / f"{safe_id}.mp4"
+                if (
+                    recorded_file["merged_path"]
+                    and Path(recorded_file["merged_path"]).is_file()
+                    and Path(recorded_file["merged_path"]).stat().st_size > 0
+                ):
+                    return str(Path(recorded_file["merged_path"]).resolve())
+                if preferred_mp4.is_file() and preferred_mp4.stat().st_size > 0:
+                    return str(preferred_mp4.resolve())
+
+                found = _find_downloaded_file(out_dir, safe_id, recorded_file["path"])
+                if found is not None:
+                    return str(found.resolve())
+
+                raise DownloadError(
+                    f"لم يتم العثور على ملف الفيديو بعد انتهاء التحميل / "
+                    f"Downloaded video file not found for {source_id}"
+                )
+
+            except DownloadCancelledError:
+                raise
+            except DownloadPausedError:
+                # Preserve .part files so resume continues from exact byte offset
+                raise
+            except Exception as exc:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise DownloadCancelledError("تم إلغاء تحميل الفيديو / Video download cancelled") from exc
+                if pause_event is not None and pause_event.is_set():
+                    raise DownloadPausedError("تم إيقاف تحميل الفيديو مؤقتاً / Video download paused") from exc
+
+                last_error = exc
+                err_msg = " | ".join([str(exc), *logger.errors])
+
+                if _is_permanent_youtube_error(err_msg):
+                    raise DownloadError(
+                        f"فيديو يوتيوب غير متاح أو خاص / YouTube video unavailable or private ({source_id}): {exc}"
+                    ) from exc
+
+                if not is_online():
+                    _wait_for_network_or_control(cancel_event, pause_event, on_status=on_status)
+                    continue
+
+                if _should_use_fallback(err_msg) and profile_index < last_profile_idx:
+                    profile_index += 1
+                    _wait_interruptible(1.0, cancel_event, pause_event)
+                    attempt += 1
+                    continue
+
+                attempt += 1
+                if attempt >= max_attempts:
+                    break
+
+                if profile_index < last_profile_idx:
+                    profile_index += 1
+
+                delay = min(30.0, 2.0 * (2 ** min(attempt - 1, 4))) * random.uniform(0.5, 1.0)
+                _wait_interruptible(delay, cancel_event, pause_event)
+    except DownloadCancelledError:
+        _cleanup_partial_files(out_dir, safe_id)
+        raise
+
+    raise DownloadError(
+        f"فشل تحميل الفيديو من يوتيوب بعد {max_attempts} محاولات / "
+        f"YouTube video download failed for {source_id}: {last_error}"
     ) from last_error

@@ -29,6 +29,8 @@ DEFAULT_MODELS: list[str] = [
 ]
 
 VALID_DOWNLOAD_MODES: tuple[str, ...] = ("eco", "balanced", "strict_audio")
+VALID_VIDEO_QUALITIES: tuple[str, ...] = ("480p", "720p", "best")
+VALID_TASK_MODES: tuple[str, ...] = ("transcribe", "transcribe_video", "video_only")
 
 MEDIA_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -177,6 +179,7 @@ class AppConfig:
     transcribe_workers: int = 1
     audio_bitrate: str = "64k"
     download_mode: str = "eco"
+    video_quality: str = "720p"
     keep_audio: bool = False
     max_chunk_minutes: int = 12
     socket_timeout: int = 30
@@ -197,6 +200,8 @@ class AppConfig:
         self.audio_bitrate = (self.audio_bitrate or "64k").strip()
         mode = str(self.download_mode or "eco").strip().lower()
         self.download_mode = mode if mode in VALID_DOWNLOAD_MODES else "eco"
+        vq = str(self.video_quality or "720p").strip().lower()
+        self.video_quality = vq if vq in VALID_VIDEO_QUALITIES else "720p"
         self.keep_audio = _coerce_bool(self.keep_audio, default=False)
         self.max_chunk_minutes = max(1, int(self.max_chunk_minutes))
         self.socket_timeout = max(5, int(self.socket_timeout))
@@ -308,6 +313,13 @@ class ConfigManager:
                             f"Invalid download_mode: {value!r}. Expected one of {VALID_DOWNLOAD_MODES}"
                         )
                     value = mode_val
+                elif key == "video_quality":
+                    vq_val = str(value).strip().lower()
+                    if vq_val not in VALID_VIDEO_QUALITIES:
+                        raise ValueError(
+                            f"Invalid video_quality: {value!r}. Expected one of {VALID_VIDEO_QUALITIES}"
+                        )
+                    value = vq_val
                 elif key == "keep_audio":
                     value = _coerce_bool(value, default=False)
                 current[key] = value

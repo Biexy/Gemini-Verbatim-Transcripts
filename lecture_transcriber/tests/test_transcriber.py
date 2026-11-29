@@ -910,6 +910,361 @@ class TestTranscriptionEngineEndToEnd(unittest.TestCase):
             finally:
                 engine.stop()
 
+    def test_transcribe_video_single_download_preserves_mp4_and_generates_md(self) -> None:
+        self.cfg_mgr.update(video_quality="480p")
+        video_dl_calls: list[dict] = []
+        audio_dl_calls: list[str] = []
+        prepare_calls: list[dict] = []
+        created_chunks: list[Path] = []
+
+        def fake_expand(urls, config=None, fetch_metadata=True, include_playlist=False):
+            return [
+                ParsedMediaItem(
+                    source_type="youtube",
+                    url="https://www.youtube.com/watch?v=tv_single_01",
+                    source_id="tv_single_01",
+                    title="محاضرة التوحيد الأولى",
+                    seq_num=1,
+                )
+            ]
+
+        def fail_if_audio_dl(*args, **kwargs):
+            audio_dl_calls.append("called")
+            raise AssertionError("Audio-only download_fn must NOT be called in transcribe_video mode")
+
+        def fake_video_dl(
+            source_type,
+            url,
+            source_id,
+            temp_dir,
+            config=None,
+            video_quality="720p",
+            progress_cb=None,
+            cancel_event=None,
+            pause_event=None,
+            on_status=None,
+        ):
+            video_dl_calls.append({"source_id": source_id, "video_quality": video_quality})
+            out = Path(temp_dir) / f"{source_id}.mp4"
+            out.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"V" * 60_000)
+            if progress_cb:
+                progress_cb(50.0, 500_000.0, 2.0, 30_000, 60_016)
+                progress_cb(100.0, 500_000.0, 0.0, 60_016, 60_016)
+            return str(out)
+
+        def fake_prepare(raw_path, temp_dir, source_id, config=None, cancel_event=None, delete_raw=True):
+            prepare_calls.append({"raw_path": str(raw_path), "delete_raw": delete_raw})
+            self.assertFalse(delete_raw, "transcribe_video must pass delete_raw=False to preserve MP4")
+            self.assertTrue(Path(raw_path).is_file())
+            self.assertEqual(Path(raw_path).parent.name, "Videos")
+            c0 = Path(temp_dir) / f"{source_id}_chunk_000.mp3"
+            c0.write_bytes(b"ID3" + b"\x00" * 512)
+            created_chunks.append(c0)
+            return [{"path": str(c0), "offset_seconds": 0, "duration_seconds": 40.0}]
+
+        class FakeTranscriber:
+            def transcribe_chunks(self, chunks, **kwargs):
+                return "[00:00] تفريغ حرفي من الصوت المستخرج محلياً من الفيديو."
+
+        with mock.patch("lecture_transcriber.network.is_online", return_value=True), \
+             mock.patch("lecture_transcriber.engine.is_online", return_value=True):
+            mon = NetworkStatusMonitor(check_interval=10.0)
+            engine = TranscriptionEngine(
+                self.cfg_mgr,
+                self.db,
+                transcriber_factory=lambda cfg: FakeTranscriber(),
+                network_monitor=mon,
+                download_fn=fail_if_audio_dl,
+                download_video_fn=fake_video_dl,
+                prepare_audio_fn=fake_prepare,
+                expand_urls_fn=fake_expand,
+            )
+            engine.start()
+            try:
+                res = engine.enqueue_urls(
+                    "عقيدة",
+                    ["https://youtu.be/tv_single_01"],
+                    task_mode="transcribe_video",
+                )
+                self.assertEqual(res["added"], 1)
+                self.assertEqual(res["task_mode"], "transcribe_video")
+                jid = res["job_ids"][0]
+
+                done_job = self._wait_for_status(jid, "done")
+                self.assertEqual(done_job["task_mode"], "transcribe_video")
+                self.assertEqual(done_job["video_status"], "done")
+                self.assertGreater(done_job["video_size_bytes"], 50_000)
+
+                # Single video download, zero audio downloads
+                self.assertEqual(len(video_dl_calls), 1)
+                self.assertEqual(video_dl_calls[0]["video_quality"], "480p")
+                self.assertEqual(len(audio_dl_calls), 0)
+                self.assertEqual(len(prepare_calls), 1)
+                self.assertFalse(prepare_calls[0]["delete_raw"])
+
+                # MP4 remains intact inside <course>/Videos/
+                saved_mp4 = Path(done_job["video_path"])
+                self.assertTrue(saved_mp4.is_file())
+                self.assertEqual(saved_mp4.parent.name, "Videos")
+                self.assertGreater(saved_mp4.stat().st_size, 50_000)
+
+                # Markdown transcript generated & temp audio chunks cleaned up
+                md_path = Path(done_job["output_path"])
+                self.assertTrue(md_path.is_file())
+                self.assertIn("المستخرج محلياً من الفيديو", md_path.read_text(encoding="utf-8"))
+                for cp in created_chunks:
+                    self.assertFalse(cp.exists())
+            finally:
+                engine.stop()
+
+    def test_video_only_skips_ffmpeg_and_gemini_and_marks_done(self) -> None:
+        video_dl_calls: list[str] = []
+
+        def fake_expand(urls, config=None, fetch_metadata=True, include_playlist=False):
+            return [
+                ParsedMediaItem(
+                    source_type="youtube",
+                    url="https://www.youtube.com/watch?v=vo_only_01",
+                    source_id="vo_only_01",
+                    title="شرح الفيديو فقط",
+                    seq_num=1,
+                )
+            ]
+
+        def fail_if_called(name: str):
+            def _fn(*args, **kwargs):
+                raise AssertionError(f"{name} must NOT be called in video_only mode")
+            return _fn
+
+        def fake_video_dl(source_type, url, source_id, temp_dir, config=None, video_quality="720p", progress_cb=None, **kwargs):
+            video_dl_calls.append(source_id)
+            out = Path(temp_dir) / f"{source_id}.mp4"
+            out.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"M" * 65_000)
+            if progress_cb:
+                progress_cb(100.0, 900_000.0, 0.0, 65_016, 65_016)
+            return str(out)
+
+        with mock.patch("lecture_transcriber.network.is_online", return_value=True), \
+             mock.patch("lecture_transcriber.engine.is_online", return_value=True):
+            mon = NetworkStatusMonitor(check_interval=10.0)
+            engine = TranscriptionEngine(
+                self.cfg_mgr,
+                self.db,
+                transcriber_factory=fail_if_called("GeminiTranscriber"),
+                network_monitor=mon,
+                download_fn=fail_if_called("download_media"),
+                download_video_fn=fake_video_dl,
+                prepare_audio_fn=fail_if_called("prepare_audio_for_transcription"),
+                expand_urls_fn=fake_expand,
+            )
+            engine.start()
+            try:
+                res = engine.enqueue_urls(
+                    "فيديوهات فقط",
+                    ["https://youtu.be/vo_only_01"],
+                    task_mode="video_only",
+                )
+                self.assertEqual(res["added"], 1)
+                self.assertEqual(res["task_mode"], "video_only")
+                jid = res["job_ids"][0]
+
+                done_job = self._wait_for_status(jid, "done")
+                self.assertEqual(done_job["status"], "done")
+                self.assertEqual(done_job["stage"], "done")
+                self.assertEqual(done_job["progress"], 100.0)
+                self.assertEqual(done_job["task_mode"], "video_only")
+                self.assertEqual(done_job["video_status"], "done")
+                self.assertEqual(done_job["output_path"], "")
+                self.assertGreater(done_job["video_size_bytes"], 50_000)
+
+                saved_mp4 = Path(done_job["video_path"])
+                self.assertTrue(saved_mp4.is_file())
+                self.assertEqual(saved_mp4.parent.name, "Videos")
+                self.assertEqual(video_dl_calls, ["vo_only_01"])
+            finally:
+                engine.stop()
+
+    def test_request_and_cancel_video_download_preserve_completed_transcript(self) -> None:
+        from lecture_transcriber.downloader import DownloadCancelledError
+
+        video_gate = threading.Event()
+        video_started = threading.Event()
+        video_dl_count = {"n": 0}
+
+        def fake_expand(urls, config=None, fetch_metadata=True, include_playlist=False):
+            return [
+                ParsedMediaItem(
+                    source_type="youtube",
+                    url="https://www.youtube.com/watch?v=ondemand_v1",
+                    source_id="ondemand_v1",
+                    title="محاضرة مكتملة مسبقاً",
+                    seq_num=1,
+                )
+            ]
+
+        def fake_download(source_type, url, source_id, temp_dir, **kwargs):
+            raw = Path(temp_dir) / f"{source_id}.m4a"
+            raw.write_bytes(b"raw-audio")
+            return str(raw)
+
+        def fake_prepare(raw_path, temp_dir, source_id, config=None, cancel_event=None, delete_raw=True):
+            if delete_raw and os.path.isfile(raw_path):
+                os.remove(raw_path)
+            c0 = Path(temp_dir) / f"{source_id}_chunk_000.mp3"
+            c0.write_bytes(b"ID3" + b"\x00" * 256)
+            return [{"path": str(c0), "offset_seconds": 0, "duration_seconds": 20.0}]
+
+        def fake_video_dl(source_type, url, source_id, temp_dir, cancel_event=None, **kwargs):
+            video_dl_count["n"] += 1
+            part = Path(temp_dir) / f"{source_id}.mp4.part"
+            part.write_bytes(b"partial-mp4")
+            video_started.set()
+            deadline = time.monotonic() + 5.0
+            while not video_gate.is_set() and time.monotonic() < deadline:
+                if cancel_event and cancel_event.is_set():
+                    if part.exists():
+                        part.unlink()
+                    raise DownloadCancelledError("video cancelled")
+                time.sleep(0.02)
+            out = Path(temp_dir) / f"{source_id}.mp4"
+            out.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"Z" * 60_000)
+            if part.exists():
+                part.unlink()
+            return str(out)
+
+        class FakeTranscriber:
+            def transcribe_chunks(self, chunks, **kwargs):
+                return "[00:00] نص التفريغ الأصلي المحفوظ."
+
+        with mock.patch("lecture_transcriber.network.is_online", return_value=True), \
+             mock.patch("lecture_transcriber.engine.is_online", return_value=True):
+            mon = NetworkStatusMonitor(check_interval=10.0)
+            engine = TranscriptionEngine(
+                self.cfg_mgr,
+                self.db,
+                transcriber_factory=lambda cfg: FakeTranscriber(),
+                network_monitor=mon,
+                download_fn=fake_download,
+                download_video_fn=fake_video_dl,
+                prepare_audio_fn=fake_prepare,
+                expand_urls_fn=fake_expand,
+            )
+            engine.start()
+            try:
+                res = engine.enqueue_urls("تاريخ", ["https://youtu.be/ondemand_v1"])
+                jid = res["job_ids"][0]
+                done_job = self._wait_for_status(jid, "done")
+                md_path = Path(done_job["output_path"])
+                original_md = md_path.read_text(encoding="utf-8")
+                self.assertIn("نص التفريغ الأصلي المحفوظ", original_md)
+
+                # 1. Start on-demand video download, then cancel it mid-flight
+                req1 = engine.request_video_download(jid)
+                self.assertTrue(req1["ok"])
+                self.assertTrue(req1["started"])
+                self.assertTrue(video_started.wait(timeout=3.0))
+
+                canc = engine.cancel_video_download(jid)
+                self.assertTrue(canc["ok"])
+                self.assertTrue(canc["cancelled"])
+                self.assertEqual(canc["video_status"], "cancelled")
+
+                # Wait briefly for worker unwind and verify completed transcript is untouched
+                time.sleep(0.15)
+                job_after_cancel = self.db.get_job(jid)
+                self.assertEqual(job_after_cancel["status"], "done")
+                self.assertEqual(job_after_cancel["video_status"], "cancelled")
+                self.assertEqual(md_path.read_text(encoding="utf-8"), original_md)
+
+                # 2. Request video download again with gate open -> completes cleanly
+                video_gate.set()
+                req2 = engine.request_video_download(jid)
+                self.assertTrue(req2["ok"])
+                self.assertTrue(req2["started"])
+
+                deadline = time.monotonic() + 6.0
+                while time.monotonic() < deadline:
+                    cur = self.db.get_job(jid)
+                    if cur and cur["video_status"] == "done":
+                        break
+                    time.sleep(0.05)
+                job_with_vid = self.db.get_job(jid)
+                self.assertEqual(job_with_vid["status"], "done")
+                self.assertEqual(job_with_vid["video_status"], "done")
+                self.assertTrue(Path(job_with_vid["video_path"]).is_file())
+                self.assertEqual(md_path.read_text(encoding="utf-8"), original_md)
+
+                # 3. Calling request_video_download again is idempotent (no re-download)
+                prev_calls = video_dl_count["n"]
+                req3 = engine.request_video_download(jid)
+                self.assertTrue(req3["ok"])
+                self.assertTrue(req3["already_exists"])
+                self.assertFalse(req3["started"])
+                self.assertEqual(video_dl_count["n"], prev_calls)
+            finally:
+                engine.stop()
+
+    def test_video_only_pause_clears_video_status_and_resumes_cleanly(self) -> None:
+        dl_started = threading.Event()
+        dl_calls = {"n": 0}
+
+        def fake_expand(urls, config=None, fetch_metadata=True, include_playlist=False):
+            return [
+                ParsedMediaItem(
+                    source_type="youtube",
+                    url="https://www.youtube.com/watch?v=vo_pause_01",
+                    source_id="vo_pause_01",
+                    title="فيديو متوقف ومستأنف",
+                    seq_num=1,
+                )
+            ]
+
+        def fake_video_dl(source_type, url, source_id, temp_dir, pause_event=None, **kwargs):
+            dl_calls["n"] += 1
+            dl_started.set()
+            if dl_calls["n"] == 1:
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    if pause_event and pause_event.is_set():
+                        raise DownloadPausedError("paused video")
+                    time.sleep(0.02)
+            out = Path(temp_dir) / f"{source_id}.mp4"
+            out.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"P" * 60_000)
+            return str(out)
+
+        with mock.patch("lecture_transcriber.network.is_online", return_value=True), \
+             mock.patch("lecture_transcriber.engine.is_online", return_value=True):
+            mon = NetworkStatusMonitor(check_interval=10.0)
+            engine = TranscriptionEngine(
+                self.cfg_mgr,
+                self.db,
+                network_monitor=mon,
+                download_video_fn=fake_video_dl,
+                expand_urls_fn=fake_expand,
+            )
+            engine.start()
+            try:
+                res = engine.enqueue_urls("PauseVideo", ["https://youtu.be/vo_pause_01"], task_mode="video_only")
+                jid = res["job_ids"][0]
+                self.assertTrue(dl_started.wait(timeout=3.0))
+
+                engine.pause_job(jid)
+                paused = self._wait_for_status(jid, "paused")
+                time.sleep(0.1)
+                paused = self.db.get_job(jid)
+                self.assertEqual(paused["status"], "paused")
+                self.assertNotIn(paused["video_status"], ("queued", "downloading"))
+
+                # request_video_download on paused video_only job resumes it cleanly
+                req = engine.request_video_download(jid)
+                self.assertTrue(req["ok"])
+                self.assertTrue(req["started"])
+                done = self._wait_for_status(jid, "done")
+                self.assertEqual(done["video_status"], "done")
+                self.assertTrue(Path(done["video_path"]).is_file())
+            finally:
+                engine.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

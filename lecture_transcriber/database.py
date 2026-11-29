@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from .config import DEFAULT_DB_PATH
+from .config import DEFAULT_DB_PATH, VALID_TASK_MODES
 
 VALID_STATUSES: tuple[str, ...] = (
     "queued",
@@ -49,6 +49,10 @@ _MUTABLE_JOB_FIELDS: frozenset[str] = frozenset(
         "output_path",
         "retries",
         "error_message",
+        "task_mode",
+        "video_path",
+        "video_status",
+        "video_size_bytes",
     }
 )
 
@@ -117,16 +121,37 @@ class Database:
                     output_path TEXT NOT NULL DEFAULT '',
                     retries INTEGER NOT NULL DEFAULT 0,
                     error_message TEXT NOT NULL DEFAULT '',
+                    task_mode TEXT NOT NULL DEFAULT 'transcribe',
+                    video_path TEXT NOT NULL DEFAULT '',
+                    video_status TEXT NOT NULL DEFAULT '',
+                    video_size_bytes INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE CASCADE
                 )
                 """
             )
+            # Safe forward schema migration for existing SQLite databases
+            existing_cols = {
+                row["name"] for row in cur.execute("PRAGMA table_info(jobs)").fetchall()
+            }
+            migrations = (
+                ("task_mode", "TEXT NOT NULL DEFAULT 'transcribe'"),
+                ("video_path", "TEXT NOT NULL DEFAULT ''"),
+                ("video_status", "TEXT NOT NULL DEFAULT ''"),
+                ("video_size_bytes", "INTEGER NOT NULL DEFAULT 0"),
+            )
+            for col_name, col_def in migrations:
+                if col_name not in existing_cols:
+                    cur.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_def}")
+
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_course_id ON jobs(course_id)"
             )
             cur.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status)")
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_jobs_video_status ON jobs(video_status)"
+            )
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs(course_id, source_type, source_id)"
             )
@@ -217,10 +242,20 @@ class Database:
         retries: int = 0,
         error_message: str = "",
         job_id: str | None = None,
+        task_mode: str = "transcribe",
+        video_path: str = "",
+        video_status: str = "",
+        video_size_bytes: int = 0,
     ) -> dict[str, Any]:
         """Insert a new job record and return it as a dict."""
         if status not in VALID_STATUSES:
             raise ValueError(f"Invalid job status: {status!r}")
+
+        clean_task_mode = str(task_mode or "transcribe").strip().lower()
+        if clean_task_mode not in VALID_TASK_MODES:
+            raise ValueError(
+                f"Invalid task_mode: {task_mode!r}. Expected one of {VALID_TASK_MODES}"
+            )
 
         jid = job_id or uuid.uuid4().hex[:12]
         effective_stage = stage if stage is not None else status
@@ -233,8 +268,10 @@ class Database:
                     id, course_id, source_type, url, source_id, title, seq_num,
                     status, stage, progress, speed_bps, eta_seconds,
                     bytes_downloaded, total_bytes, audio_path, output_path,
-                    retries, error_message, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    retries, error_message,
+                    task_mode, video_path, video_status, video_size_bytes,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     jid,
@@ -255,6 +292,10 @@ class Database:
                     output_path,
                     int(retries),
                     error_message,
+                    clean_task_mode,
+                    str(video_path or ""),
+                    str(video_status or ""),
+                    int(video_size_bytes or 0),
                     now,
                     now,
                 ),
@@ -292,8 +333,9 @@ class Database:
         self,
         course_id: str | None = None,
         status: str | Iterable[str] | None = None,
+        video_status: str | Iterable[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """List jobs with optional course_id and status (single or iterable) filters."""
+        """List jobs with optional course_id, status, and video_status filters."""
         clauses: list[str] = []
         params: list[Any] = []
 
@@ -312,6 +354,18 @@ class Database:
                 placeholders = ",".join("?" for _ in statuses)
                 clauses.append(f"status IN ({placeholders})")
                 params.extend(statuses)
+
+        if video_status is not None:
+            if isinstance(video_status, str):
+                clauses.append("video_status = ?")
+                params.append(video_status)
+            else:
+                vstatuses = list(video_status)
+                if not vstatuses:
+                    return []
+                placeholders = ",".join("?" for _ in vstatuses)
+                clauses.append(f"video_status IN ({placeholders})")
+                params.extend(vstatuses)
 
         sql = "SELECT * FROM jobs"
         if clauses:
@@ -334,6 +388,17 @@ class Database:
         if "status" in fields and fields["status"] not in VALID_STATUSES:
             raise ValueError(f"Invalid job status: {fields['status']!r}")
 
+        if "task_mode" in fields:
+            tm = str(fields["task_mode"] or "transcribe").strip().lower()
+            if tm not in VALID_TASK_MODES:
+                raise ValueError(
+                    f"Invalid task_mode: {fields['task_mode']!r}. Expected one of {VALID_TASK_MODES}"
+                )
+            fields["task_mode"] = tm
+
+        if "video_size_bytes" in fields:
+            fields["video_size_bytes"] = int(fields["video_size_bytes"] or 0)
+
         fields["updated_at"] = _utc_now_iso()
         assignments = ", ".join(f"{col} = ?" for col in fields.keys())
         values = list(fields.values()) + [job_id]
@@ -353,15 +418,19 @@ class Database:
             return dict(row) if row is not None else None
 
     def reset_interrupted_jobs(self) -> int:
-        """Move any in-flight jobs back to 'queued' so interrupted work auto-resumes on restart."""
+        """Move any in-flight jobs or video downloads back to 'queued' for auto-resume on restart."""
         now = _utc_now_iso()
         placeholders = ",".join("?" for _ in ACTIVE_STATUSES)
         with self._lock:
-            cur = self._conn.execute(
+            cur1 = self._conn.execute(
                 f"""
                 UPDATE jobs
                 SET status = 'queued',
                     stage = 'queued',
+                    video_status = CASE
+                        WHEN video_status = 'downloading' THEN 'queued'
+                        ELSE video_status
+                    END,
                     speed_bps = 0.0,
                     eta_seconds = NULL,
                     updated_at = ?
@@ -369,8 +438,19 @@ class Database:
                 """,
                 [now, *ACTIVE_STATUSES],
             )
+            cur2 = self._conn.execute(
+                f"""
+                UPDATE jobs
+                SET video_status = 'queued',
+                    speed_bps = 0.0,
+                    eta_seconds = NULL,
+                    updated_at = ?
+                WHERE status NOT IN ({placeholders}) AND video_status = 'downloading'
+                """,
+                [now, *ACTIVE_STATUSES],
+            )
             self._conn.commit()
-            return cur.rowcount
+            return cur1.rowcount + cur2.rowcount
 
     def delete_job(self, job_id: str) -> bool:
         """Delete a job by ID. Returns True if a row was deleted."""

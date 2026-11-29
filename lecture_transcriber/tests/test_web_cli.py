@@ -45,6 +45,11 @@ class TestWebServerAndSSE(unittest.TestCase):
 
         self.dl_gate = threading.Event()
         self.dl_started = threading.Event()
+        self.video_dl_gate = threading.Event()
+        self.video_dl_gate.set()
+        self.video_dl_started = threading.Event()
+        self.video_dl_calls: list[dict] = []
+        self.audio_dl_calls: list[str] = []
 
         def fake_expand(urls, config=None, fetch_metadata=True, include_playlist=False):
             items = []
@@ -62,6 +67,7 @@ class TestWebServerAndSSE(unittest.TestCase):
             return items
 
         def fake_download(source_type, url, source_id, temp_dir, config=None, progress_cb=None, cancel_event=None, pause_event=None, on_status=None):
+            self.audio_dl_calls.append(source_id)
             self.dl_started.set()
             if progress_cb:
                 progress_cb(25.0, 128_000.0, 10.0, 256, 1024)
@@ -80,8 +86,38 @@ class TestWebServerAndSSE(unittest.TestCase):
                 progress_cb(100.0, 128_000.0, 0.0, 1024, 1024)
             return str(raw)
 
-        def fake_prepare(raw_path, temp_dir, source_id, config=None, cancel_event=None):
-            if os.path.isfile(raw_path):
+        def fake_video_download(
+            source_type,
+            url,
+            source_id,
+            temp_dir,
+            config=None,
+            video_quality="720p",
+            progress_cb=None,
+            cancel_event=None,
+            pause_event=None,
+            on_status=None,
+        ):
+            self.video_dl_calls.append({"source_id": source_id, "video_quality": video_quality})
+            self.video_dl_started.set()
+            if progress_cb:
+                progress_cb(30.0, 512_000.0, 5.0, 18_000, 60_016)
+            deadline = time.monotonic() + 5.0
+            while not self.video_dl_gate.is_set() and time.monotonic() < deadline:
+                if pause_event and pause_event.is_set():
+                    raise DownloadPausedError("paused")
+                if cancel_event and cancel_event.is_set():
+                    from lecture_transcriber.downloader import DownloadCancelledError
+                    raise DownloadCancelledError("cancelled")
+                time.sleep(0.02)
+            raw_mp4 = Path(temp_dir) / f"{source_id}.mp4"
+            raw_mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"V" * 60_000)
+            if progress_cb:
+                progress_cb(100.0, 512_000.0, 0.0, 60_016, 60_016)
+            return str(raw_mp4)
+
+        def fake_prepare(raw_path, temp_dir, source_id, config=None, cancel_event=None, delete_raw=True):
+            if delete_raw and os.path.isfile(raw_path):
                 os.remove(raw_path)
             chunk = Path(temp_dir) / f"{source_id}_chunk_000.mp3"
             chunk.write_bytes(b"ID3" + b"\x00" * 512)
@@ -103,6 +139,7 @@ class TestWebServerAndSSE(unittest.TestCase):
             transcriber_factory=lambda cfg: FakeTranscriber(),
             network_monitor=self.monitor,
             download_fn=fake_download,
+            download_video_fn=fake_video_download,
             prepare_audio_fn=fake_prepare,
             expand_urls_fn=fake_expand,
         )
@@ -127,6 +164,7 @@ class TestWebServerAndSSE(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.dl_gate.set()
+        self.video_dl_gate.set()
         self.server.shutdown()
         self.server.server_close()
         self.server_thread.join(timeout=3.0)
@@ -145,12 +183,15 @@ class TestWebServerAndSSE(unittest.TestCase):
         self.assertIn('lang="ar"', html)
         self.assertIn("quickModeSelect", html)
         self.assertIn("cfgDownloadMode", html)
+        self.assertIn("cfgVideoQuality", html)
         self.assertIn("cfgKeepAudio", html)
         self.assertIn("cfgModels", html)
         self.assertIn("ترتيب نماذج الذكاء الاصطناعي", html)
         self.assertIn("محفوظ تلقائياً على جهازك", html)
         self.assertIn("وضع التوفير", html)
         self.assertIn("الاحتفاظ بملفات الصوت", html)
+        self.assertNotIn("directVideoSection", html)
+        self.assertNotIn("renderDirectVideos", html)
         # Ensure zero external CDN scripts or stylesheets
         self.assertIsNone(re.search(r'<script[^>]+src=["\']https?://', html, re.IGNORECASE))
         self.assertIsNone(re.search(r'<link[^>]+href=["\']https?://', html, re.IGNORECASE))
@@ -382,6 +423,181 @@ class TestWebServerAndSSE(unittest.TestCase):
             f"Expected SSE job_update with status=done, got types={types_seen}",
         )
 
+    def test_settings_video_quality_validation_and_persistence(self) -> None:
+        st = requests.get(f"{self.base_url}/api/state", timeout=5)
+        self.assertEqual(st.status_code, 200)
+        self.assertEqual(st.json()["config"]["video_quality"], "720p")
+
+        for valid_q in ("480p", "720p", "best"):
+            r = requests.post(
+                f"{self.base_url}/api/settings",
+                json={"video_quality": valid_q},
+                timeout=5,
+            )
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.json()["config"]["video_quality"], valid_q)
+            self.assertEqual(self.cfg_mgr.get().video_quality, valid_q)
+
+        # Invalid video_quality returns 400
+        for bad_val in ("1080p", "4k", "", 720):
+            bad = requests.post(
+                f"{self.base_url}/api/settings",
+                json={"video_quality": bad_val},
+                timeout=5,
+            )
+            self.assertEqual(bad.status_code, 400, f"Expected 400 for video_quality={bad_val!r}")
+
+    def test_enqueue_task_modes_and_on_demand_video_download_and_cancel(self) -> None:
+        self.dl_gate.set()
+
+        # 1. Invalid task_mode -> 400
+        bad_tm = requests.post(
+            f"{self.base_url}/api/enqueue",
+            json={
+                "course_name": "BadMode",
+                "urls_text": "https://youtu.be/badmode01",
+                "task_mode": "invalid_mode",
+            },
+            timeout=5,
+        )
+        self.assertEqual(bad_tm.status_code, 400)
+
+        # 2. task_mode='video_only' creates SQLite job and completes with MP4 in Videos/
+        vo_res = requests.post(
+            f"{self.base_url}/api/enqueue",
+            json={
+                "course_name": "UnifiedCourse",
+                "urls_text": "https://youtu.be/api_vo_01",
+                "task_mode": "video_only",
+            },
+            timeout=5,
+        )
+        self.assertEqual(vo_res.status_code, 200)
+        vo_data = vo_res.json()
+        self.assertTrue(vo_data["ok"])
+        self.assertEqual(vo_data["task_mode"], "video_only")
+        self.assertEqual(vo_data["added"], 1)
+        vo_jid = vo_data["job_ids"][0]
+
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            if self.db.get_job(vo_jid)["status"] == "done":
+                break
+            time.sleep(0.05)
+        vo_job = self.db.get_job(vo_jid)
+        self.assertEqual(vo_job["status"], "done")
+        self.assertEqual(vo_job["task_mode"], "video_only")
+        self.assertEqual(vo_job["video_status"], "done")
+        self.assertTrue(Path(vo_job["video_path"]).is_file())
+        self.assertEqual(vo_job["output_path"], "")
+
+        # 3. task_mode='transcribe_video' downloads MP4 once, preserves it, and generates .md
+        self.video_dl_calls.clear()
+        self.audio_dl_calls.clear()
+        tv_res = requests.post(
+            f"{self.base_url}/api/enqueue",
+            json={
+                "course_name": "UnifiedCourse",
+                "urls_text": "https://youtu.be/api_tv_02",
+                "task_mode": "transcribe_video",
+            },
+            timeout=5,
+        )
+        self.assertEqual(tv_res.status_code, 200)
+        tv_jid = tv_res.json()["job_ids"][0]
+
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            if self.db.get_job(tv_jid)["status"] == "done":
+                break
+            time.sleep(0.05)
+        tv_job = self.db.get_job(tv_jid)
+        self.assertEqual(tv_job["status"], "done")
+        self.assertEqual(tv_job["video_status"], "done")
+        self.assertTrue(Path(tv_job["video_path"]).is_file())
+        self.assertEqual(len(self.video_dl_calls), 1)
+        self.assertEqual(len(self.audio_dl_calls), 0)
+
+        tr_tv = requests.get(f"{self.base_url}/api/jobs/{tv_jid}/transcript", timeout=5)
+        self.assertEqual(tr_tv.status_code, 200)
+        self.assertIn("بسم الله الرحمن الرحيم", tr_tv.json()["content"])
+
+        # 4. On-demand POST /api/jobs/<id>/download_video + cancel + complete on done transcribe job
+        tr_enq = requests.post(
+            f"{self.base_url}/api/enqueue",
+            json={
+                "course_name": "UnifiedCourse",
+                "urls_text": "https://youtu.be/api_tr_03",
+                "task_mode": "transcribe",
+            },
+            timeout=5,
+        )
+        self.assertEqual(tr_enq.status_code, 200)
+        tr_jid = tr_enq.json()["job_ids"][0]
+
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            if self.db.get_job(tr_jid)["status"] == "done":
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.db.get_job(tr_jid)["status"], "done")
+
+        # Gate video download, start it via REST, then cancel via REST -> transcript preserved!
+        self.video_dl_gate.clear()
+        self.video_dl_started.clear()
+        req_dl = requests.post(
+            f"{self.base_url}/api/jobs/{tr_jid}/download_video",
+            json={"open_if_exists": False},
+            timeout=5,
+        )
+        self.assertEqual(req_dl.status_code, 200)
+        self.assertTrue(req_dl.json()["started"])
+        self.assertTrue(self.video_dl_started.wait(timeout=3.0))
+
+        canc_dl = requests.post(
+            f"{self.base_url}/api/video_downloads/{tr_jid}/cancel",
+            json={},
+            timeout=5,
+        )
+        self.assertEqual(canc_dl.status_code, 200)
+        self.assertTrue(canc_dl.json()["cancelled"])
+        time.sleep(0.15)
+        # Transcript must remain intact and readable!
+        tr_check = requests.get(f"{self.base_url}/api/jobs/{tr_jid}/transcript", timeout=5)
+        self.assertEqual(tr_check.status_code, 200)
+        self.assertEqual(self.db.get_job(tr_jid)["status"], "done")
+
+        # Ungate and download video to completion -> second call returns already_exists=True
+        self.video_dl_gate.set()
+        req_dl2 = requests.post(
+            f"{self.base_url}/api/jobs/{tr_jid}/download_video",
+            json={"open_if_exists": False},
+            timeout=5,
+        )
+        self.assertEqual(req_dl2.status_code, 200)
+        self.assertTrue(req_dl2.json()["started"])
+
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            if self.db.get_job(tr_jid)["video_status"] == "done":
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.db.get_job(tr_jid)["video_status"], "done")
+
+        req_dl3 = requests.post(
+            f"{self.base_url}/api/jobs/{tr_jid}/download_video",
+            json={"open_if_exists": False},
+            timeout=5,
+        )
+        self.assertEqual(req_dl3.status_code, 200)
+        self.assertTrue(req_dl3.json()["already_exists"])
+        self.assertFalse(req_dl3.json()["started"])
+
+        # GET /api/state exposes video_downloads snapshot for completed jobs
+        st_snap = requests.get(f"{self.base_url}/api/state", timeout=5).json()
+        self.assertEqual(st_snap["video_downloads"][tr_jid]["status"], "done")
+        self.assertEqual(st_snap["video_downloads"][vo_jid]["status"], "done")
+
 
 class TestCLIEntrypoints(unittest.TestCase):
     def test_run_py_help_from_package_dir_and_repo_root(self) -> None:
@@ -434,12 +650,28 @@ class TestCLIEntrypoints(unittest.TestCase):
 
         parser = build_arg_parser()
         parsed = parser.parse_args(
-            ["--course", "Fiqh", "--urls", "https://youtu.be/abc", "--mode", "strict_audio", "--keep-audio"]
+            [
+                "--course",
+                "Fiqh",
+                "--urls",
+                "https://youtu.be/abc",
+                "--mode",
+                "strict_audio",
+                "--task-mode",
+                "transcribe_video",
+                "--video-quality",
+                "480p",
+                "--keep-audio",
+            ]
         )
         self.assertEqual(parsed.mode, "strict_audio")
+        self.assertEqual(parsed.task_mode, "transcribe_video")
+        self.assertEqual(parsed.video_quality, "480p")
         self.assertTrue(parsed.keep_audio)
         with self.assertRaises(SystemExit):
             parser.parse_args(["--course", "Fiqh", "--urls", "https://youtu.be/abc", "--mode", "bad_mode"])
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["--course", "Fiqh", "--urls", "https://youtu.be/abc", "--video-quality", "1080p"])
 
 
 if __name__ == "__main__":

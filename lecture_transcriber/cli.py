@@ -114,6 +114,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Download & bandwidth-saver mode: eco (default), balanced, or strict_audio (no video fallback).",
     )
     parser.add_argument(
+        "--task-mode",
+        choices=["transcribe", "transcribe_video", "video_only"],
+        default="transcribe",
+        help="Per-job task mode: transcribe (audio-only, default), transcribe_video (single MP4 + local audio extract), or video_only (MP4 only).",
+    )
+    parser.add_argument(
+        "--video-quality",
+        choices=["480p", "720p", "best"],
+        default=None,
+        help="Target MP4 quality for video downloads: 480p, 720p (default), or best.",
+    )
+    parser.add_argument(
         "--keep-audio",
         action="store_true",
         default=False,
@@ -210,6 +222,8 @@ def run_cli(argv: Optional[Sequence[str]] = None) -> int:
         overrides["audio_bitrate"] = args.bitrate.strip()
     if args.mode:
         overrides["download_mode"] = args.mode
+    if args.video_quality:
+        overrides["video_quality"] = args.video_quality
     if args.keep_audio:
         overrides["keep_audio"] = True
     if args.proxy is not None:
@@ -250,7 +264,12 @@ def run_cli(argv: Optional[Sequence[str]] = None) -> int:
         if urls:
             print(f"Course: {args.course}")
             print(f"Expanding {len(urls)} URL(s)...")
-            result = engine.enqueue_urls(args.course.strip(), urls)
+            try:
+                result = engine.enqueue_urls(
+                    args.course.strip(), urls, task_mode=args.task_mode
+                )
+            except TypeError:
+                result = engine.enqueue_urls(args.course.strip(), urls)
             added_jobs = result.get("jobs", []) if isinstance(result, dict) else []
             added_count = result.get("added", len(added_jobs)) if isinstance(result, dict) else 0
             skipped_count = result.get("skipped", 0) if isinstance(result, dict) else 0

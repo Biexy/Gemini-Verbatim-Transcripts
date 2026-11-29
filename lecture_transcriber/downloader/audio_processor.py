@@ -223,6 +223,7 @@ def prepare_audio_for_transcription(
     cancel_event: threading.Event | None = None,
     max_chunk_seconds: int | None = None,
     keep_audio: bool | None = None,
+    delete_raw: bool = True,
 ) -> list[dict[str, Any]]:
     """Convert raw audio/video to mono 16kHz MP3 and split into safe transcription chunks.
 
@@ -306,7 +307,8 @@ def prepare_audio_for_transcription(
     )
 
     can_passthrough = (
-        mode in ("eco", "strict_audio")
+        bool(delete_raw)
+        and mode in ("eco", "strict_audio")
         and not effective_keep_audio
         and not bool(info.get("has_video"))
         and raw_ext in _PASSTHROUGH_AUDIO_EXTS
@@ -450,13 +452,14 @@ def prepare_audio_for_transcription(
             }
         )
 
-    # Step 4: Delete raw downloaded media file to save disk space
-    chunk_resolved = {Path(c["path"]).resolve() for c in chunks}
-    if raw_file.exists() and raw_file not in chunk_resolved:
-        try:
-            raw_file.unlink()
-        except OSError:
-            pass
+    # Step 4: Delete raw downloaded media file to save disk space (unless delete_raw=False)
+    if delete_raw:
+        chunk_resolved = {Path(c["path"]).resolve() for c in chunks}
+        if raw_file.exists() and raw_file not in chunk_resolved:
+            try:
+                raw_file.unlink()
+            except OSError:
+                pass
 
     if progress_cb:
         try:

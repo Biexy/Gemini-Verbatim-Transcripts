@@ -41,9 +41,12 @@ from .youtube_dl import (
     BALANCED_AUDIO_FORMAT,
     ECO_AUDIO_FORMAT,
     FALLBACK_AUDIO_FORMAT,
+    FALLBACK_VIDEO_FORMAT,
     PRIMARY_AUDIO_FORMAT,
     STRICT_AUDIO_FORMAT,
+    VIDEO_QUALITY_FORMATS,
     download_youtube_audio,
+    download_youtube_video,
 )
 
 
@@ -87,6 +90,49 @@ def download_media(
     )
 
 
+def download_video_media(
+    source_type: str,
+    url: str,
+    source_id: str,
+    temp_dir: str | Path,
+    config: AppConfig | None = None,
+    video_quality: str = "720p",
+    progress_cb: Callable[[float, float, float | None, int, int], Any] | None = None,
+    cancel_event: threading.Event | None = None,
+    pause_event: threading.Event | None = None,
+    on_status: Callable[..., Any] | None = None,
+) -> str:
+    """Dispatch full-video (MP4) download to YouTube or Google Drive based on ``source_type``."""
+    src = (source_type or "").strip().lower()
+    if src == "youtube":
+        return download_youtube_video(
+            url=url,
+            source_id=source_id,
+            temp_dir=temp_dir,
+            config=config,
+            video_quality=video_quality,
+            progress_cb=progress_cb,
+            cancel_event=cancel_event,
+            pause_event=pause_event,
+            on_status=on_status,
+        )
+    if src == "gdrive":
+        return download_gdrive_file(
+            url=url,
+            source_id=source_id,
+            temp_dir=temp_dir,
+            config=config,
+            progress_cb=progress_cb,
+            cancel_event=cancel_event,
+            pause_event=pause_event,
+            on_status=on_status,
+            skip_transcoded=True,
+        )
+    raise URLParseError(
+        f"نوع مصدر غير مدعوم / Unsupported source_type: {source_type!r}"
+    )
+
+
 __all__ = [
     # Data models & URL parsing
     "ParsedMediaItem",
@@ -99,7 +145,9 @@ __all__ = [
     "parse_gdrive_folder_html",
     # Downloaders
     "download_media",
+    "download_video_media",
     "download_youtube_audio",
+    "download_youtube_video",
     "download_gdrive_file",
     "parse_gdrive_confirm_url",
     "detect_extension_from_magic",
@@ -108,6 +156,8 @@ __all__ = [
     "ECO_AUDIO_FORMAT",
     "BALANCED_AUDIO_FORMAT",
     "STRICT_AUDIO_FORMAT",
+    "VIDEO_QUALITY_FORMATS",
+    "FALLBACK_VIDEO_FORMAT",
     # Audio processing
     "check_ffmpeg",
     "probe_audio_info",
