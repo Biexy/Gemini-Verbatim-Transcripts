@@ -112,23 +112,25 @@ step "Installing minimal dependencies (yt-dlp, google-genai, requests)..."
 "$VENV_DIR/bin/python" -m pip install --disable-pip-version-check --prefer-binary --retries 10 --timeout 60 -r "$INSTALL_DIR/requirements.txt"
 ok "Environment & dependencies ready"
 
-step "Installing CLI launcher into ${BIN_DIR}..."
+step "Installing CLI launchers into ${BIN_DIR}..."
 mkdir -p "$BIN_DIR"
-cat > "$BIN_DIR/gemini-transcribe" <<EOF
+for cmd_name in gemini-transcribe transcribe gv; do
+    cat > "$BIN_DIR/$cmd_name" <<EOF
 #!/usr/bin/env bash
 export PYTHONIOENCODING=utf-8
 export PYTHONUTF8=1
 exec "$VENV_DIR/bin/python" "$INSTALL_DIR/run.py" "\$@"
 EOF
-chmod +x "$BIN_DIR/gemini-transcribe"
-ok "Installed command: ${BIN_DIR}/gemini-transcribe"
+    chmod +x "$BIN_DIR/$cmd_name"
+done
+ok "Installed commands: gv, transcribe, gemini-transcribe (${BIN_DIR})"
 
 printf "\n${GREEN}==========================================================\n"
 printf "  Installation Complete!\n"
 printf "==========================================================${NC}\n"
 printf "  Install folder : %s\n" "$INSTALL_DIR"
-printf "  Run Web UI     : gemini-transcribe\n"
-printf "  Run CLI        : gemini-transcribe --cli --course \"MyCourse\" --urls \"<URL>\"\n"
+printf "  Run Web UI     : gv   (or: transcribe / gemini-transcribe)\n"
+printf "  Run CLI        : gv --cli --course \"MyCourse\" --urls \"<URL>\"\n"
 if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
     printf "  ${YELLOW}Note:${NC} Add ~/.local/bin to your PATH: export PATH=\"\$HOME/.local/bin:\$PATH\"\n"
 fi

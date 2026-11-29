@@ -27,8 +27,9 @@ Downloads audio-only streams from **YouTube** & **Google Drive**, survives disco
 | **🔌 Outage & Crash Resilience** | SQLite **WAL** persistent state machine (`state.db`), HTTP `Range: bytes=<offset>-` resumption for Google Drive, `.part` resume for YouTube, and a background network watchdog. | Survives Wi-Fi drops, ISP resets, or PC shutdowns — automatically pauses while offline and resumes from the exact byte upon reconnect. |
 | **🧠 Free-Tier Multi-Model Failover** | Ordered quality-first Gemini chain (`gemini-3.6-flash → gemini-3-flash-preview → gemini-3.5-flash → gemini-3.8-flash → gemini-3.5-flash-lite → gemini-3.1-flash-lite`) with fast `503/504` failover & per-model `429` RPD skipping. | Maximizes free daily high-accuracy requests while keeping downloaded audio cached if quota runs out. |
 | **🛡️ Truncation & Loop Guards** | Splits long lectures into **12-minute** FFmpeg chunks with automatic `[MM:SS]` offset stitching, validates `finish_reason != MAX_TOKENS` & **≥72% timestamp coverage**, and strips AI repetition loops. | Eliminates silent mid-lecture cutoffs, missing minutes, and infinite hallucination loops. |
-| **🌍 Bilingual Technical Verbatim** | Dedicated prompt preserves **English technical terms & acronyms** (`Embedded System`, `I2C`, `ADC`, `RS-232`, `CPU`) in English script inside Arabic explanations, plus accurate Quranic/academic terminology. | Clean, searchable study notes for CS, engineering, medical, and Islamic/Arabic courses. |
-| **🪶 Zero-Bloat Local Web UI + CLI** | Built on Python stdlib `ThreadingHTTPServer` + live **Server-Sent Events (SSE)** — zero Flask, FastAPI, Electron, or external CDN dependencies. | Boots in **<0.2s**, tiny RAM footprint, full Arabic RTL dark dashboard that works even while offline. |
+| **🌍 Bilingual Technical & LaTeX Math Verbatim** | Dedicated prompt preserves **English technical terms** (`Embedded System`, `I2C`, `ADC`) and writes all math equations in standardized **LaTeX** (`$...$`), with an **offline LaTeX renderer** built into the Transcript Reader. | Clean, searchable study notes for math, CS, engineering, and medical courses — ideal for **NotebookLM**. |
+| **🎬 On-Demand Full MP4 Video Download** | Click the video icon beside any lecture in the Web UI to download the full-quality original `.mp4` (Google Drive virus-scan bypass + YouTube MP4) with live SSE progress into `<Course>/Videos/`. | Keep `eco` audio-only for daily transcription, and grab full MP4 videos only when you need them. |
+| **🪶 Zero-Bloat Local Web UI + CLI** | Built on Python stdlib `ThreadingHTTPServer` + live **Server-Sent Events (SSE)** — zero Flask, FastAPI, Electron, or external CDN dependencies. | Boots in **<0.2s**, tiny RAM footprint, full Arabic RTL light/dark dashboard that works even while offline. |
 
 ---
 
@@ -66,7 +67,7 @@ curl -fsSL https://raw.githubusercontent.com/Biexy/Gemini-Verbatim-Transcripts/m
 ```
 
 > Works even without Git installed. Re-running the same command updates the app in-place while preserving your config & database.  
-> After installing, launch anytime via `gemini-transcribe` in any terminal or the **Desktop shortcut**!
+> After installing, launch anytime from any terminal by typing **`gv`** (or **`transcribe`** / **`gemini-transcribe`**) or using the **Desktop shortcut**!
 
 ---
 

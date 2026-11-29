@@ -186,9 +186,11 @@ function Install-Launchers($venvPython) {
         New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
     }
 
-    $shimCmd = Join-Path $BinDir "gemini-transcribe.cmd"
     $shimBody = "@echo off`r`nsetlocal`r`nset `"PYTHONIOENCODING=utf-8`"`r`nset `"PYTHONUTF8=1`"`r`n`"$venvPython`" `"$InstallDir\run.py`" %*`r`nendlocal`r`n"
-    [System.IO.File]::WriteAllText($shimCmd, $shimBody, [System.Text.Encoding]::ASCII)
+    foreach ($shimName in @("gemini-transcribe.cmd", "transcribe.cmd", "gv.cmd")) {
+        $shimPath = Join-Path $BinDir $shimName
+        [System.IO.File]::WriteAllText($shimPath, $shimBody, [System.Text.Encoding]::ASCII)
+    }
 
     $localBat = Join-Path $InstallDir "Start_App.bat"
     [System.IO.File]::WriteAllText($localBat, $shimBody, [System.Text.Encoding]::ASCII)
@@ -243,8 +245,8 @@ Write-Host "==========================================================" -Foregro
 Write-Host "  Installation Complete!" -ForegroundColor Green
 Write-Host "==========================================================" -ForegroundColor Green
 Write-Host "  Install folder : $InstallDir"
-Write-Host "  Run Web UI     : gemini-transcribe   (or Desktop shortcut)"
-Write-Host "  Run CLI        : gemini-transcribe --cli --course `"MyCourse`" --urls `"<URL>`""
+Write-Host "  Run Web UI     : gv   (or: transcribe / gemini-transcribe / Desktop shortcut)"
+Write-Host "  Run CLI        : gv --cli --course `"MyCourse`" --urls `"<URL>`""
 Write-Host "  Update later   : Re-run this exact same one-line command"
 Write-Host ""
 
