@@ -395,30 +395,50 @@ class TranscriberHTTPServer(ThreadingHTTPServer):
                             elif st == "finished" and d.get("filename"):
                                 recorded["path"] = str(d["filename"])
 
-                        ydl_opts: dict[str, Any] = {
+                        base_ydl_opts: dict[str, Any] = {
                             "outtmpl": out_tmpl,
-                            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
                             "merge_output_format": "mp4",
                             "noplaylist": True,
                             "quiet": True,
                             "no_warnings": True,
                             "continuedl": True,
+                            "retries": 10,
+                            "fragment_retries": 10,
+                            "http_chunk_size": 1048576,
                             "progress_hooks": [_yt_hook],
                         }
                         proxy_val = cfg.get("proxy") if isinstance(cfg, dict) else getattr(cfg, "proxy", "")
                         if proxy_val:
-                            ydl_opts["proxy"] = proxy_val
+                            base_ydl_opts["proxy"] = proxy_val
 
-                        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                            info = ydl.extract_info(url, download=True)
+                        yt_profiles: list[dict[str, Any]] = [
+                            {**base_ydl_opts, "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"},
+                            {**base_ydl_opts, "format": "best[ext=mp4]/18/best", "extractor_args": {"youtube": {"player_client": ["android", "web"]}}},
+                        ]
+                        last_yt_exc: Exception | None = None
+                        for prof_opts in yt_profiles:
                             if cancel_ev.is_set():
                                 raise RuntimeError("__VIDEO_DL_CANCELLED__")
-                            if not recorded["path"] and isinstance(info, dict):
-                                req = info.get("requested_downloads") or []
-                                if req and isinstance(req[0], dict) and req[0].get("filepath"):
-                                    recorded["path"] = str(req[0]["filepath"])
-                                else:
-                                    recorded["path"] = ydl.prepare_filename(info)
+                            try:
+                                recorded["path"] = ""
+                                with yt_dlp.YoutubeDL(prof_opts) as ydl:
+                                    info = ydl.extract_info(url, download=True)
+                                    if cancel_ev.is_set():
+                                        raise RuntimeError("__VIDEO_DL_CANCELLED__")
+                                    if not recorded["path"] and isinstance(info, dict):
+                                        req = info.get("requested_downloads") or []
+                                        if req and isinstance(req[0], dict) and req[0].get("filepath"):
+                                            recorded["path"] = str(req[0]["filepath"])
+                                        else:
+                                            recorded["path"] = ydl.prepare_filename(info)
+                                last_yt_exc = None
+                                break
+                            except Exception as yt_exc:
+                                if cancel_ev.is_set() or "__VIDEO_DL_CANCELLED__" in str(yt_exc):
+                                    raise
+                                last_yt_exc = yt_exc
+                        if last_yt_exc is not None:
+                            raise last_yt_exc
 
                         dl_path = Path(recorded["path"])
                         if not dl_path.is_file():

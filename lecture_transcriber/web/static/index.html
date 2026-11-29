@@ -2984,6 +2984,8 @@
       } else if (vdl && vdl.status === "done") {
         const sizeLabel = vdl.size_bytes ? ` (${formatBytes(vdl.size_bytes)})` : "";
         videoBtn = `<button class="btn btn-subtle btn-sm video-saved ltr" data-act="download_video" data-id="${escapeHtml(j.id)}" type="button" title="الفيديو MP4 محفوظ${sizeLabel} — اضغط لفتح مجلد Videos">${ICONS.video}<span>MP4 ✓</span></button>`;
+      } else if (vdl && vdl.status === "error") {
+        videoBtn = `<button class="btn btn-ghost btn-sm ltr" style="color:var(--crimson);border-color:var(--crimson);" data-act="download_video" data-id="${escapeHtml(j.id)}" type="button" title="فشل تحميل الفيديو: ${escapeHtml(vdl.error || "خطأ")} — اضغط لإعادة المحاولة">${ICONS.video}<span>MP4 !</span></button>`;
       } else {
         videoBtn = `<button class="btn btn-ghost btn-sm ltr" data-act="download_video" data-id="${escapeHtml(j.id)}" type="button" title="تحميل الفيديو MP4">${ICONS.video}<span>MP4</span></button>`;
       }
