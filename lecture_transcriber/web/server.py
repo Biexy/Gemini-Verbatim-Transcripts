@@ -27,7 +27,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML_PATH = STATIC_DIR / "index.html"
 
 _JOB_ACTION_RE = re.compile(r"^/api/jobs/([^/]+)/(pause|resume|retry|cancel|transcript|download_video)$")
-_COURSE_NBLM_RE = re.compile(r"^/api/courses/([^/]+)/notebooklm$")
+_COURSE_COMPLETE_RE = re.compile(r"^/api/courses/([^/]+)/complete$")
 _VIDEO_DL_CANCEL_RE = re.compile(r"^/api/video_downloads/([^/]+)/cancel$")
 _JOB_ITEM_RE = re.compile(r"^/api/jobs/([^/]+)$")
 _VIDEO_EXTS = (".mp4", ".mkv", ".webm", ".mov", ".m4v")
@@ -443,10 +443,10 @@ class TranscriberRequestHandler(BaseHTTPRequestHandler):
             self._handle_get_transcript(job_id)
             return
 
-        match_nblm = _COURSE_NBLM_RE.match(path)
-        if match_nblm:
-            course_id = urllib.parse.unquote(match_nblm.group(1))
-            self._handle_get_course_notebooklm(course_id)
+        match_complete = _COURSE_COMPLETE_RE.match(path)
+        if match_complete:
+            course_id = urllib.parse.unquote(match_complete.group(1))
+            self._handle_get_course_complete(course_id)
             return
 
         self._send_error_json("Endpoint not found", HTTPStatus.NOT_FOUND)
@@ -717,7 +717,7 @@ class TranscriberRequestHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
 
-    def _handle_get_course_notebooklm(self, course_id: str) -> None:
+    def _handle_get_course_complete(self, course_id: str) -> None:
         db = self.app_server.db
         courses = _to_plain(db.list_courses()) if hasattr(db, "list_courses") else []
         course = next((c for c in courses if str(c.get("id") or "") == course_id), None)
@@ -728,18 +728,32 @@ class TranscriberRequestHandler(BaseHTTPRequestHandler):
         if not out_dir or not os.path.isdir(out_dir):
             self._send_error_json("مجلد المادة غير موجود بعد", HTTPStatus.NOT_FOUND)
             return
-        matches = sorted(Path(out_dir).glob("000_Complete_*_NotebookLM.md"))
-        if not matches:
-            self._send_error_json("ملف NotebookLM المجمّع غير جاهز بعد — أكمل محاضرة واحدة على الأقل", HTTPStatus.NOT_FOUND)
-            return
-        target = matches[0]
+        from lecture_transcriber.config import clean_filename
+
+        out_path = Path(out_dir)
+        clean_course = clean_filename(str(course.get("name") or "Course"))
+        preferred = out_path / f"000_Complete_{clean_course}.md"
+        if preferred.is_file():
+            target = preferred
+        else:
+            matches = sorted(
+                (p for p in out_path.glob("000_Complete_*.md") if p.is_file()),
+                key=lambda p: (len(p.name), p.name),
+            )
+            if not matches:
+                self._send_error_json(
+                    "الملف الشامل غير جاهز بعد — أكمل محاضرة واحدة على الأقل",
+                    HTTPStatus.NOT_FOUND,
+                )
+                return
+            target = matches[0]
         try:
             content = target.read_text(encoding="utf-8", errors="replace")
             self._send_json(
                 {
                     "ok": True,
                     "course_id": course_id,
-                    "title": f"{course.get('name', 'المادة')} — ملف NotebookLM الشامل",
+                    "title": f"{course.get('name', 'المادة')} — الملف الشامل",
                     "filename": target.name,
                     "path": str(target),
                     "content": content,
@@ -830,6 +844,12 @@ class TranscriberRequestHandler(BaseHTTPRequestHandler):
 
         if "proxy" in body and isinstance(body["proxy"], str):
             updates["proxy"] = body["proxy"].strip()
+
+        if "cookies_file" in body and body["cookies_file"] is not None:
+            if not isinstance(body["cookies_file"], str):
+                self._send_error_json("Invalid cookies_file", HTTPStatus.BAD_REQUEST)
+                return
+            updates["cookies_file"] = body["cookies_file"].strip()
 
         if "models" in body and body["models"] is not None:
             raw_models = body["models"]

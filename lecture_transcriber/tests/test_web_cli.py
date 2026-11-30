@@ -184,6 +184,9 @@ class TestWebServerAndSSE(unittest.TestCase):
         self.assertIn("quickModeSelect", html)
         self.assertIn("cfgDownloadMode", html)
         self.assertIn("cfgVideoQuality", html)
+        self.assertIn("cfgCookiesFile", html)
+        self.assertIn("openCompleteCourseBtn", html)
+        self.assertIn("SharePoint", html)
         self.assertIn("cfgKeepAudio", html)
         self.assertIn("cfgModels", html)
         self.assertIn("ترتيب نماذج الذكاء الاصطناعي", html)
@@ -192,6 +195,9 @@ class TestWebServerAndSSE(unittest.TestCase):
         self.assertIn("الاحتفاظ بملفات الصوت", html)
         self.assertNotIn("directVideoSection", html)
         self.assertNotIn("renderDirectVideos", html)
+        legacy_brand = "note" + "book"
+        self.assertNotIn(legacy_brand + "lm", html.lower())
+        self.assertNotIn(legacy_brand, html.lower())
         # Ensure zero external CDN scripts or stylesheets
         self.assertIsNone(re.search(r'<script[^>]+src=["\']https?://', html, re.IGNORECASE))
         self.assertIsNone(re.search(r'<link[^>]+href=["\']https?://', html, re.IGNORECASE))
@@ -598,6 +604,85 @@ class TestWebServerAndSSE(unittest.TestCase):
         self.assertEqual(st_snap["video_downloads"][tr_jid]["status"], "done")
         self.assertEqual(st_snap["video_downloads"][vo_jid]["status"], "done")
 
+    def test_settings_cookies_file_and_course_complete_endpoint(self) -> None:
+        self.dl_gate.set()
+
+        # 1. POST /api/settings persists cookies_file (stripped) & rejects non-string
+        bad_ck = requests.post(
+            f"{self.base_url}/api/settings",
+            json={"cookies_file": 12345},
+            timeout=5,
+        )
+        self.assertEqual(bad_ck.status_code, 400)
+
+        sample_cookies = str(self.tmp / "my_cookies.txt")
+        upd_ck = requests.post(
+            f"{self.base_url}/api/settings",
+            json={"cookies_file": f"  {sample_cookies}  "},
+            timeout=5,
+        )
+        self.assertEqual(upd_ck.status_code, 200)
+        self.assertEqual(upd_ck.json()["config"]["cookies_file"], sample_cookies)
+        self.assertEqual(self.cfg_mgr.get().cookies_file, sample_cookies)
+
+        st_ck = requests.get(f"{self.base_url}/api/state", timeout=5)
+        self.assertEqual(st_ck.status_code, 200)
+        self.assertEqual(st_ck.json()["config"]["cookies_file"], sample_cookies)
+
+        # Clearing cookies_file back to "" works cleanly
+        clr_ck = requests.post(
+            f"{self.base_url}/api/settings",
+            json={"cookies_file": ""},
+            timeout=5,
+        )
+        self.assertEqual(clr_ck.status_code, 200)
+        self.assertEqual(self.cfg_mgr.get().cookies_file, "")
+
+        # 2. GET /api/courses/<id>/complete returns 404 for unknown course and when file is missing
+        miss_course = requests.get(f"{self.base_url}/api/courses/nonexistent-id/complete", timeout=5)
+        self.assertEqual(miss_course.status_code, 404)
+
+        empty_course = self.db.create_or_get_course("EmptyCourse", str(self.tmp / "output" / "EmptyCourse"))
+        Path(empty_course["output_dir"]).mkdir(parents=True, exist_ok=True)
+        miss_file = requests.get(
+            f"{self.base_url}/api/courses/{empty_course['id']}/complete",
+            timeout=5,
+        )
+        self.assertEqual(miss_file.status_code, 404)
+
+        # 3. After a lecture completes, GET /api/courses/<id>/complete returns 000_Complete_*.md
+        enq = requests.post(
+            f"{self.base_url}/api/enqueue",
+            json={
+                "course_name": "CompleteCourse",
+                "urls_text": "https://youtu.be/comp_vid_01",
+            },
+            timeout=5,
+        )
+        self.assertEqual(enq.status_code, 200)
+        enq_data = enq.json()
+        cid = enq_data["course"]["id"]
+        jid = enq_data["job_ids"][0]
+
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            if self.db.get_job(jid)["status"] == "done":
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.db.get_job(jid)["status"], "done")
+
+        comp = requests.get(f"{self.base_url}/api/courses/{cid}/complete", timeout=5)
+        self.assertEqual(comp.status_code, 200, comp.text)
+        comp_data = comp.json()
+        self.assertTrue(comp_data["ok"])
+        self.assertEqual(comp_data["course_id"], cid)
+        self.assertTrue(comp_data["filename"].startswith("000_Complete_"))
+        self.assertTrue(comp_data["filename"].endswith(".md"))
+        self.assertNotIn("note" + "book", comp_data["filename"].lower())
+        self.assertIn("بسم الله الرحمن الرحيم", comp_data["content"])
+        self.assertIn("Table of Contents", comp_data["content"])
+        self.assertNotIn("note" + "book", comp_data["content"].lower())
+
 
 class TestCLIEntrypoints(unittest.TestCase):
     def test_run_py_help_from_package_dir_and_repo_root(self) -> None:
@@ -647,6 +732,7 @@ class TestCLIEntrypoints(unittest.TestCase):
         self.assertIn("--resume-only", proc.stdout)
         self.assertIn("--mode", proc.stdout)
         self.assertIn("--keep-audio", proc.stdout)
+        self.assertIn("--cookies-file", proc.stdout)
 
         parser = build_arg_parser()
         parsed = parser.parse_args(
@@ -661,12 +747,15 @@ class TestCLIEntrypoints(unittest.TestCase):
                 "transcribe_video",
                 "--video-quality",
                 "480p",
+                "--cookies-file",
+                "cookies.txt",
                 "--keep-audio",
             ]
         )
         self.assertEqual(parsed.mode, "strict_audio")
         self.assertEqual(parsed.task_mode, "transcribe_video")
         self.assertEqual(parsed.video_quality, "480p")
+        self.assertEqual(parsed.cookies_file, "cookies.txt")
         self.assertTrue(parsed.keep_audio)
         with self.assertRaises(SystemExit):
             parser.parse_args(["--course", "Fiqh", "--urls", "https://youtu.be/abc", "--mode", "bad_mode"])

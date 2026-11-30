@@ -23,6 +23,12 @@ from lecture_transcriber.config import AppConfig
 from lecture_transcriber.downloader import (
     BALANCED_AUDIO_FORMAT,
     ECO_AUDIO_FORMAT,
+    SHAREPOINT_BALANCED_AUDIO_FORMAT,
+    SHAREPOINT_ECO_AUDIO_FORMAT,
+    SHAREPOINT_FALLBACK_AUDIO_FORMAT,
+    SHAREPOINT_FALLBACK_VIDEO_FORMAT,
+    SHAREPOINT_STRICT_AUDIO_FORMAT,
+    SHAREPOINT_VIDEO_QUALITY_FORMATS,
     STRICT_AUDIO_FORMAT,
     AudioProcessingError,
     DownloadCancelledError,
@@ -30,16 +36,22 @@ from lecture_transcriber.downloader import (
     DownloadPausedError,
     GDrivePermissionError,
     GDriveQuotaError,
+    SharePointAuthError,
     URLParseError,
     check_ffmpeg,
     cleanup_audio_files,
     detect_extension_from_magic,
     detect_url_type,
     download_gdrive_file,
+    download_media,
+    download_sharepoint_audio,
+    download_sharepoint_video,
+    download_video_media,
     download_youtube_audio,
     expand_urls,
     extract_gdrive_file_id,
     extract_gdrive_folder_id,
+    extract_sharepoint_id,
     extract_youtube_id,
     merge_audio_chunks_to_mp3,
     parse_gdrive_confirm_url,
@@ -127,6 +139,70 @@ class TestURLParser(unittest.TestCase):
 
         with self.assertRaises(URLParseError):
             detect_url_type("https://example.com/lecture.mp3")
+
+    def test_sharepoint_variants_detection_and_expansion(self) -> None:
+        share_url = (
+            "https://contoso-my.sharepoint.com/:v:/g/personal/prof_contoso_edu/"
+            "EXaMpLeToKeN_1234567890abcdef?e=AbCdEf"
+        )
+        self.assertEqual(
+            extract_sharepoint_id(share_url),
+            "EXaMpLeToKeN_1234567890abcdef",
+        )
+        self.assertEqual(
+            detect_url_type(share_url),
+            ("sharepoint", "EXaMpLeToKeN_1234567890abcdef"),
+        )
+
+        # Bare SharePoint URL without https:// scheme
+        bare_share = "contoso.sharepoint.com/:v:/s/CS101/AbCdEfGh12345678"
+        self.assertEqual(detect_url_type(bare_share), ("sharepoint", "AbCdEfGh12345678"))
+
+        # stream.aspx?id=... with percent-encoded filename characters (%5F, %2D, %2E, %20)
+        stream_url = (
+            "https://contoso-my.sharepoint.com/personal/instructor_contoso_edu/"
+            "_layouts/15/stream.aspx?id=%2Fpersonal%2Finstructor%5Fcontoso%5Fedu"
+            "%2FDocuments%2FCourse%2F02%2DCS101%2DIntro%20Lecture%201%2Emp4&ga=1"
+        )
+        sp_kind, sp_id = detect_url_type(stream_url)
+        self.assertEqual(sp_kind, "sharepoint")
+        self.assertTrue(sp_id)
+        # Deterministic across repeated calls, slugified for clean filenames
+        self.assertEqual(extract_sharepoint_id(stream_url), sp_id)
+        self.assertIn("02-CS101-Intro_Lecture_1", sp_id)
+
+        # Unsupported SharePoint URL (missing :v: and stream.aspx) raises URLParseError
+        with self.assertRaises(URLParseError):
+            detect_url_type("https://contoso.sharepoint.com/sites/CS101/Shared%20Documents/Forms/AllItems.aspx")
+
+        # expand_urls with fetch_metadata=False derives clean decoded title & deduplicates
+        items = expand_urls([share_url, stream_url, stream_url], fetch_metadata=False)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0].source_type, "sharepoint")
+        self.assertEqual(items[0].source_id, "EXaMpLeToKeN_1234567890abcdef")
+        self.assertEqual(items[0].title, "SharePoint_Video")
+        self.assertEqual(items[1].source_type, "sharepoint")
+        self.assertEqual(items[1].source_id, sp_id)
+        self.assertEqual(items[1].title, "02-CS101-Intro Lecture 1")
+
+        # expand_urls with fetch_metadata=True falls back gracefully when login is required
+        class FakeYDLAuthFail:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=False):
+                raise RuntimeError("ERROR: Redirected to login.microsoftonline.com")
+
+        with mock.patch("yt_dlp.YoutubeDL", FakeYDLAuthFail):
+            meta_items = expand_urls([stream_url], fetch_metadata=True)
+        self.assertEqual(len(meta_items), 1)
+        self.assertEqual(meta_items[0].title, "02-CS101-Intro Lecture 1")
 
     def test_expand_urls_deduplication_and_ordering(self) -> None:
         fid = "1AbCdEfGhIjKlMnOpQrStUvWxYz12345"
@@ -844,6 +920,230 @@ class TestYouTubeAndAudioProcessor(unittest.TestCase):
         self.assertTrue(all(fmt == STRICT_AUDIO_FORMAT for fmt in strict_formats))
         self.assertFalse(any("18" in fmt.split("/") or "b" in fmt.split("/") for fmt in strict_formats))
         self.assertIn("Strict Audio", str(ctx.exception))
+
+
+class TestSharePointDownloader(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmpdir.name)
+        self.sp_url = "https://contoso-my.sharepoint.com/:v:/g/personal/prof_contoso_edu/EXaMpLeToKeN12345"
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def test_sharepoint_audio_eco_fallback_strict_audio_and_cookiefile(self) -> None:
+        cookies_path = self.tmp / "cookies.txt"
+        cookies_path.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+        # 1. Eco mode tries adaptive audio-only first, then falls back to best/source on format error
+        eco_opts_seen: list[dict] = []
+
+        class FakeYDLEcoFallback:
+            def __init__(self, opts):
+                self.opts = opts
+                eco_opts_seen.append(dict(opts))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=True):
+                if len(eco_opts_seen) == 1:
+                    raise RuntimeError("ERROR: Requested format is not available")
+                out_file = self.opts["outtmpl"].replace("%(ext)s", "m4a")
+                Path(out_file).write_bytes(b"\x00\x00\x00\x18ftypM4A " + b"\x00" * 512)
+                return {"id": "sp_eco_01", "requested_downloads": [{"filepath": out_file}]}
+
+        with mock.patch("lecture_transcriber.downloader.sharepoint_dl.is_online", return_value=True), \
+             mock.patch("lecture_transcriber.downloader.sharepoint_dl._wait_interruptible"), \
+             mock.patch("yt_dlp.YoutubeDL", FakeYDLEcoFallback):
+            out = download_sharepoint_audio(
+                url=self.sp_url,
+                source_id="sp_eco_01",
+                temp_dir=self.tmp,
+                config=AppConfig(download_mode="eco", cookies_file=str(cookies_path), max_retries=3),
+            )
+        self.assertTrue(Path(out).is_file())
+        self.assertEqual(
+            [o["format"] for o in eco_opts_seen],
+            [SHAREPOINT_ECO_AUDIO_FORMAT, SHAREPOINT_FALLBACK_AUDIO_FORMAT],
+        )
+        self.assertEqual(eco_opts_seen[0].get("cookiefile"), str(cookies_path))
+        self.assertTrue(eco_opts_seen[0].get("continuedl"))
+        self.assertEqual(eco_opts_seen[0].get("http_chunk_size"), 1048576)
+
+        # 2. Balanced mode uses SHAREPOINT_BALANCED_AUDIO_FORMAT and omits cookiefile if file missing
+        bal_opts_seen: list[dict] = []
+
+        class FakeYDLBalanced:
+            def __init__(self, opts):
+                self.opts = opts
+                bal_opts_seen.append(dict(opts))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=True):
+                out_file = self.opts["outtmpl"].replace("%(ext)s", "m4a")
+                Path(out_file).write_bytes(b"\x00\x00\x00\x18ftypM4A " + b"\x00" * 512)
+                return {"id": "sp_bal_01", "requested_downloads": [{"filepath": out_file}]}
+
+        with mock.patch("lecture_transcriber.downloader.sharepoint_dl.is_online", return_value=True), \
+             mock.patch("yt_dlp.YoutubeDL", FakeYDLBalanced):
+            out_bal = download_media(
+                source_type="sharepoint",
+                url=self.sp_url,
+                source_id="sp_bal_01",
+                temp_dir=self.tmp,
+                config=AppConfig(download_mode="balanced", cookies_file=str(self.tmp / "nonexistent.txt")),
+            )
+        self.assertTrue(Path(out_bal).is_file())
+        self.assertEqual([o["format"] for o in bal_opts_seen], [SHAREPOINT_BALANCED_AUDIO_FORMAT])
+        self.assertNotIn("cookiefile", bal_opts_seen[0])
+
+        # 3. strict_audio NEVER falls back to best/source and raises DownloadError
+        strict_formats: list[str] = []
+
+        class FakeYDLStrictFail:
+            def __init__(self, opts):
+                strict_formats.append(opts.get("format", ""))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=True):
+                raise RuntimeError("ERROR: Requested format is not available")
+
+        with mock.patch("lecture_transcriber.downloader.sharepoint_dl.is_online", return_value=True), \
+             mock.patch("lecture_transcriber.downloader.sharepoint_dl._wait_interruptible"), \
+             mock.patch("yt_dlp.YoutubeDL", FakeYDLStrictFail):
+            with self.assertRaises(DownloadError) as ctx:
+                download_sharepoint_audio(
+                    url=self.sp_url,
+                    source_id="sp_strict_01",
+                    temp_dir=self.tmp,
+                    config=AppConfig(download_mode="strict_audio", max_retries=5),
+                )
+        self.assertEqual(strict_formats, [SHAREPOINT_STRICT_AUDIO_FORMAT])
+        self.assertIn("Strict Audio", str(ctx.exception))
+
+    def test_sharepoint_audio_bilingual_login_error(self) -> None:
+        for err_text in (
+            "ERROR: Unable to download webpage: redirected to https://login.microsoftonline.com/common/oauth2",
+            "ERROR: [SharePoint] Session cookies are required to access this video",
+        ):
+            class FakeYDLLoginFail:
+                def __init__(self, opts):
+                    self.opts = opts
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def extract_info(self, url, download=True):
+                    raise RuntimeError(err_text)
+
+            with mock.patch("lecture_transcriber.downloader.sharepoint_dl.is_online", return_value=True), \
+                 mock.patch("yt_dlp.YoutubeDL", FakeYDLLoginFail):
+                with self.assertRaises(SharePointAuthError) as ctx:
+                    download_sharepoint_audio(
+                        url=self.sp_url,
+                        source_id="sp_auth_01",
+                        temp_dir=self.tmp,
+                        config=AppConfig(max_retries=3),
+                    )
+            msg = str(ctx.exception)
+            self.assertIsInstance(ctx.exception, DownloadError)
+            self.assertIn("cookies.txt", msg)
+            self.assertIn(":v:/g/", msg)
+            self.assertIn("SharePoint", msg)
+            self.assertIn("كوكيز", msg)
+
+    def test_sharepoint_video_quality_formats_fallback_and_cookiefile(self) -> None:
+        cookies_path = self.tmp / "sp_cookies.txt"
+        cookies_path.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+        for quality in ("480p", "720p", "best"):
+            seen_opts: list[dict] = []
+
+            class FakeYDLVideo:
+                def __init__(self, opts):
+                    self.opts = opts
+                    seen_opts.append(dict(opts))
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def extract_info(self, url, download=True):
+                    out_file = self.opts["outtmpl"].replace("%(ext)s", "mp4")
+                    Path(out_file).write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"V" * 1024)
+                    return {"id": f"sp_v_{quality}", "requested_downloads": [{"filepath": out_file}]}
+
+            with mock.patch("lecture_transcriber.downloader.sharepoint_dl.is_online", return_value=True), \
+                 mock.patch("yt_dlp.YoutubeDL", FakeYDLVideo):
+                out_vid = download_video_media(
+                    source_type="sharepoint",
+                    url=self.sp_url,
+                    source_id=f"sp_v_{quality}",
+                    temp_dir=self.tmp,
+                    config=AppConfig(cookies_file=str(cookies_path)),
+                    video_quality=quality,
+                )
+            self.assertTrue(Path(out_vid).is_file())
+            self.assertEqual(len(seen_opts), 1)
+            self.assertEqual(seen_opts[0]["format"], SHAREPOINT_VIDEO_QUALITY_FORMATS[quality])
+            self.assertEqual(seen_opts[0]["merge_output_format"], "mp4")
+            self.assertEqual(seen_opts[0]["cookiefile"], str(cookies_path))
+
+        # Verify fallback to SHAREPOINT_FALLBACK_VIDEO_FORMAT when primary video format is unavailable
+        fb_formats: list[str] = []
+
+        class FakeYDLVideoFallback:
+            def __init__(self, opts):
+                self.opts = opts
+                fb_formats.append(opts.get("format", ""))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=True):
+                if len(fb_formats) == 1:
+                    raise RuntimeError("ERROR: Requested format is not available")
+                out_file = self.opts["outtmpl"].replace("%(ext)s", "mp4")
+                Path(out_file).write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"V" * 1024)
+                return {"id": "sp_v_fb", "requested_downloads": [{"filepath": out_file}]}
+
+        with mock.patch("lecture_transcriber.downloader.sharepoint_dl.is_online", return_value=True), \
+             mock.patch("lecture_transcriber.downloader.sharepoint_dl._wait_interruptible"), \
+             mock.patch("yt_dlp.YoutubeDL", FakeYDLVideoFallback):
+            out_fb = download_sharepoint_video(
+                url=self.sp_url,
+                source_id="sp_v_fb",
+                temp_dir=self.tmp,
+                config=AppConfig(max_retries=3),
+                video_quality="480p",
+            )
+        self.assertTrue(Path(out_fb).is_file())
+        self.assertEqual(
+            fb_formats,
+            [SHAREPOINT_VIDEO_QUALITY_FORMATS["480p"], SHAREPOINT_FALLBACK_VIDEO_FORMAT],
+        )
 
 
 if __name__ == "__main__":

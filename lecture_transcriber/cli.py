@@ -53,7 +53,7 @@ def _read_urls_from_file(path: str) -> list[str]:
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lecture-transcriber-cli",
-        description="Headless CLI for downloading & verbatim-transcribing YouTube and Google Drive lectures.",
+        description="Headless CLI for downloading & verbatim-transcribing YouTube, Google Drive, and SharePoint lectures.",
     )
     parser.add_argument(
         "--course",
@@ -67,7 +67,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "-u",
         nargs="+",
         default=[],
-        help="One or more YouTube / Google Drive URLs (videos, playlists, files, or folders).",
+        help="One or more YouTube / Google Drive / SharePoint URLs (videos, playlists, files, or folders).",
     )
     parser.add_argument(
         "--file",
@@ -136,6 +136,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=str,
         default=None,
         help="Optional HTTP/SOCKS5 proxy URL.",
+    )
+    parser.add_argument(
+        "--cookies-file",
+        type=str,
+        default=None,
+        help="Optional path to a Netscape cookies.txt file (e.g. for private SharePoint / Stream links).",
     )
     parser.add_argument(
         "--resume-only",
@@ -228,6 +234,8 @@ def run_cli(argv: Optional[Sequence[str]] = None) -> int:
         overrides["keep_audio"] = True
     if args.proxy is not None:
         overrides["proxy"] = args.proxy.strip()
+    if args.cookies_file is not None:
+        overrides["cookies_file"] = args.cookies_file.strip()
 
     config_manager: Any = (
         _SessionConfigManager(base_config_manager, overrides) if overrides else base_config_manager

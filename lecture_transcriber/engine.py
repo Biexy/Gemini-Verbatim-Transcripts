@@ -1,11 +1,11 @@
 """Decoupled concurrent orchestration engine for Lecture Transcriber.
 
 Architecture:
-- Stage 1 Pool (`download_workers`): Downloads YouTube/Google Drive audio (with
+- Stage 1 Pool (`download_workers`): Downloads YouTube/Google Drive/SharePoint audio (with
   resumable `.part` files) and converts/splits into mono 16kHz MP3 chunks via FFmpeg.
 - Stage 2 Pool (`transcribe_workers`): Uploads chunks to Gemini, transcribes with
   multi-model fallback & timestamp shifting, cleans hallucination loops, writes
-  Markdown output, and regenerates course summary + NotebookLM master files.
+  Markdown output, and regenerates course summary + complete combined transcript files.
 - Dispatcher Loop: Coordinates queued jobs -> Stage 1 -> Stage 2 without slow
   downloads ever blocking AI transcription of already-downloaded lectures.
 - Network Watchdog: Monitors connectivity via `NetworkStatusMonitor`; on outage,
@@ -44,6 +44,7 @@ from lecture_transcriber.downloader import (
     GDrivePermissionError,
     GDriveQuotaError,
     ParsedMediaItem,
+    SharePointAuthError,
     URLParseError,
     cleanup_audio_files,
     download_media,
@@ -620,7 +621,7 @@ class TranscriptionEngine:
         include_playlist: bool = False,
         task_mode: str = "transcribe",
     ) -> dict[str, Any]:
-        """Expand YouTube/Drive URLs, handle per-job ``task_mode``, enqueue into SQLite, and wake dispatcher."""
+        """Expand YouTube/Drive/SharePoint URLs, handle per-job ``task_mode``, enqueue into SQLite, and wake dispatcher."""
         clean_course_name = (course_name or "").strip()
         if not clean_course_name:
             raise ValueError("course_name must not be empty")
@@ -1876,7 +1877,7 @@ class TranscriptionEngine:
                     updated = self.db.update_job(job_id, **patch)
                 self._emit_job(updated)
 
-        except (GDrivePermissionError, GDriveQuotaError) as non_retry_exc:
+        except (GDrivePermissionError, GDriveQuotaError, SharePointAuthError) as non_retry_exc:
             if is_video_upgrade:
                 updated = self.db.update_job(
                     job_id,

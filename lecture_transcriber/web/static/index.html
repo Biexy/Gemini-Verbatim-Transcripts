@@ -1775,12 +1775,12 @@
     border-color: color-mix(in srgb, var(--crimson) 88%, black);
     color: #ffffff;
   }
-  .nblm-btn {
+  .complete-btn {
     color: var(--accent);
     border-color: color-mix(in srgb, var(--accent) 32%, var(--border));
     background: color-mix(in srgb, var(--accent) 7%, transparent);
   }
-  .nblm-btn.hidden { display: none; }
+  .complete-btn.hidden { display: none; }
   .composer-body.drag-over {
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 5%, var(--input-bg));
@@ -2096,15 +2096,15 @@
           <input id="courseInput" class="course-input" list="courseSuggestions" placeholder="اسم المادة أو المجلد (مثال: محاضرات الفصل)" required />
           <datalist id="courseSuggestions"></datalist>
         </div>
-        <span class="source-hint ltr">YouTube · Google Drive</span>
+        <span class="source-hint ltr">YouTube · Google Drive · SharePoint</span>
       </div>
 
       <div id="urlDropzone" class="composer-body">
         <textarea
           id="urlsInput"
           class="urls-textarea ltr mono"
-          placeholder="https://www.youtube.com/watch?v=...&#10;https://www.youtube.com/playlist?list=...&#10;https://drive.google.com/file/d/.../view"
-          aria-label="روابط YouTube أو Google Drive"
+          placeholder="https://www.youtube.com/watch?v=...&#10;https://www.youtube.com/playlist?list=...&#10;https://drive.google.com/file/d/.../view&#10;https://...sharepoint.com/:v:/g/..."
+          aria-label="روابط YouTube أو Google Drive أو SharePoint"
           required
         ></textarea>
       </div>
@@ -2278,9 +2278,9 @@
       </div>
 
       <div class="toolbar-end">
-        <button id="openNotebookLMBtn" class="btn btn-subtle btn-sm nblm-btn hidden" type="button" title="معاينة ونسخ ملف NotebookLM المجمّع لهذه المادة">
+        <button id="openCompleteCourseBtn" class="btn btn-subtle btn-sm complete-btn hidden" type="button" title="معاينة ونسخ الملف الشامل المجمّع لهذه المادة">
           <svg class="svg-ico xs" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-          <span>ملف NotebookLM</span>
+          <span>الملف الشامل</span>
         </button>
         <div class="mini-search">
           <svg class="svg-ico xs" viewBox="0 0 24 24" aria-hidden="true">
@@ -2480,6 +2480,12 @@
               <label for="cfgTranscribeWorkers">عمال التفريغ</label>
               <input id="cfgTranscribeWorkers" type="number" min="1" max="8" class="input ltr mono" required />
             </div>
+          </div>
+
+          <div class="field">
+            <label for="cfgCookiesFile">ملف الكوكيز cookies.txt (اختياري لروابط SharePoint الخاصة)</label>
+            <input id="cfgCookiesFile" type="text" class="input ltr mono" placeholder="C:\path\to\cookies.txt" />
+            <span class="field-hint">مطلوب فقط لروابط Microsoft Stream / SharePoint الخاصة التي تتطلب تسجيل الدخول.</span>
           </div>
 
           <label class="toggle-row" for="cfgKeepAudio">
@@ -2881,10 +2887,10 @@
       state.courseFilter = "all";
     }
 
-    const nblmBtn = $("openNotebookLMBtn");
-    if (nblmBtn) {
+    const completeBtn = $("openCompleteCourseBtn");
+    if (completeBtn) {
       const hasCourseDone = state.courseFilter !== "all" && allJobs.some((j) => j.course_id === state.courseFilter && j.status === "done" && j.task_mode !== "video_only");
-      nblmBtn.classList.toggle("hidden", !hasCourseDone);
+      completeBtn.classList.toggle("hidden", !hasCourseDone);
     }
 
     const sig = `${state.courseFilter}|${allJobs.length}|${state.courses.map((c) => `${c.id}:${c.name}:${counts.get(c.id) || 0}`).join(",")}`;
@@ -3199,8 +3205,12 @@
           ? "is-queued"
           : "";
 
-    const isDrive = (j.source_type || "").toLowerCase().includes("drive");
-    const sourceLabel = isDrive ? "Drive" : "YouTube";
+    const srcRaw = (j.source_type || "").toLowerCase();
+    const sourceLabel = srcRaw.includes("sharepoint")
+      ? "SharePoint"
+      : srcRaw.includes("drive")
+        ? "Drive"
+        : "YouTube";
     const courseName = courseNameById(j.course_id);
     const displayTitle = cleanMediaTitle(j.title || j.url || j.id);
 
@@ -3643,6 +3653,7 @@
     $("cfgVideoQuality").value = c.video_quality || "720p";
     $("cfgBitrate").value = c.audio_bitrate || "64k";
     $("cfgProxy").value = c.proxy || "";
+    $("cfgCookiesFile").value = c.cookies_file || "";
     $("cfgKeepAudio").checked = Boolean(c.keep_audio);
     $("cfgModels").value = Array.isArray(c.models) ? c.models.join(", ") : (c.models || "");
     openModal("settingsModal");
@@ -3662,6 +3673,7 @@
       video_quality: $("cfgVideoQuality").value,
       audio_bitrate: $("cfgBitrate").value,
       proxy: $("cfgProxy").value.trim(),
+      cookies_file: $("cfgCookiesFile").value.trim(),
       keep_audio: $("cfgKeepAudio").checked
     };
     const modelsVal = $("cfgModels").value.trim();
@@ -4223,32 +4235,32 @@
     }
   }
 
-  async function openCourseNotebookLM(courseId) {
+  async function openCompleteCourseTranscript(courseId) {
     const name = courseNameById(courseId) || "المادة";
-    $("transcriptTitle").textContent = `${name} — ملف NotebookLM الشامل`;
+    $("transcriptTitle").textContent = `${name} — الملف الشامل`;
     $("transcriptFilePath").textContent = "";
     $("transcriptSearch").value = "";
     $("searchMatchCount").textContent = "";
-    $("transcriptContent").textContent = "جاري تحميل ملف NotebookLM المجمّع...";
+    $("transcriptContent").textContent = "جاري تحميل الملف الشامل المجمّع...";
     if (readerScrollBox) readerScrollBox.scrollTop = 0;
     if (readerScrollFill) readerScrollFill.style.width = "0%";
     updateReaderNavButtons(null);
     openModal("transcriptModal");
     try {
-      const res = await api(`/api/courses/${encodeURIComponent(courseId)}/notebooklm`);
-      $("transcriptTitle").textContent = res.title || `${name} — NotebookLM`;
+      const res = await api(`/api/courses/${encodeURIComponent(courseId)}/complete`);
+      $("transcriptTitle").textContent = res.title || `${name} — الملف الشامل`;
       $("transcriptFilePath").textContent = res.path || res.filename || "";
       state.currentTranscript = {
         jobId: null,
-        title: res.title || `${name}_NotebookLM`,
-        filename: res.filename || `000_Complete_${name}_NotebookLM.md`,
+        title: res.title || `${name} — الملف الشامل`,
+        filename: res.filename || `000_Complete_${name}.md`,
         content: res.content || "",
         rawMode: false,
         query: ""
       };
       renderTranscriptBody();
     } catch (err) {
-      $("transcriptContent").textContent = `تعذر فتح ملف NotebookLM: ${err.message}`;
+      $("transcriptContent").textContent = `تعذر فتح الملف الشامل: ${err.message}`;
     }
   }
 
@@ -4268,9 +4280,9 @@
     if (idx >= 0 && idx < list.length - 1) openTranscriptPreview(list[idx + 1].id);
   });
 
-  $("openNotebookLMBtn").addEventListener("click", () => {
+  $("openCompleteCourseBtn").addEventListener("click", () => {
     if (state.courseFilter && state.courseFilter !== "all") {
-      openCourseNotebookLM(state.courseFilter);
+      openCompleteCourseTranscript(state.courseFilter);
     }
   });
 

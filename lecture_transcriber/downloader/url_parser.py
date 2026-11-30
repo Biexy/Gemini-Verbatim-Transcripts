@@ -1,9 +1,11 @@
-"""URL detection, normalization, and expansion for YouTube and Google Drive."""
+"""URL detection, normalization, and expansion for YouTube, Google Drive, and Microsoft SharePoint / Stream."""
 
 from __future__ import annotations
 
+import hashlib
 import html as html_lib
 import json
+import os
 import re
 from dataclasses import asdict, dataclass
 from typing import Any, Iterable
@@ -11,7 +13,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
-from ..config import AppConfig, clean_filename
+from ..config import AppConfig, clean_filename, strip_media_extension
 
 
 # ---------------------------------------------------------------------------
@@ -47,6 +49,10 @@ class GDriveQuotaError(GDriveError):
     """Raised when a Google Drive file has exceeded its public download quota."""
 
 
+class SharePointAuthError(DownloadError):
+    """Raised when a SharePoint / Stream URL requires sign-in or session cookies."""
+
+
 class AudioProcessingError(DownloadError):
     """Raised when FFmpeg/FFprobe inspection, conversion, or splitting fails."""
 
@@ -60,7 +66,7 @@ class AudioProcessingError(DownloadError):
 class ParsedMediaItem:
     """Normalized media entry ready to be queued for download and transcription."""
 
-    source_type: str  # "youtube" | "gdrive"
+    source_type: str  # "youtube" | "gdrive" | "sharepoint"
     url: str
     source_id: str
     title: str
@@ -98,6 +104,9 @@ _GDRIVE_HOSTS = frozenset(
 
 _YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{10,16}$")
 _GDRIVE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{5,}$")
+_SHAREPOINT_HOST_RE = re.compile(r"^[\w-]+\.sharepoint\.com$", re.IGNORECASE)
+_SHAREPOINT_BARE_PREFIX_RE = re.compile(r"^[\w-]+\.sharepoint\.com/", re.IGNORECASE)
+_SHAREPOINT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{6,120}$")
 _URL_EXTRACT_RE = re.compile(r"https?://[^\s<>\"'\]\)]+")
 
 _GDRIVE_FILE_PATH_RE = re.compile(
@@ -172,7 +181,7 @@ def _normalize_raw_url(raw: str) -> str:
                 "drive.google.com/",
                 "docs.google.com/",
             )
-        ):
+        ) or _SHAREPOINT_BARE_PREFIX_RE.match(lower):
             url = f"https://{url}"
     return url
 
@@ -274,6 +283,90 @@ def extract_gdrive_folder_id(url: str) -> str | None:
     return None
 
 
+def _extract_sharepoint_id_param(query: str) -> str:
+    """Decode the ``id=`` query parameter from a SharePoint stream.aspx URL."""
+    for pair in (query or "").split("&"):
+        if not pair:
+            continue
+        key, sep, val = pair.partition("=")
+        if sep and unquote(key).strip().lower() == "id":
+            decoded = unquote(val).strip()
+            if decoded:
+                return decoded
+    return ""
+
+
+def _derive_sharepoint_fallback_title(url: str) -> str:
+    """Derive a clean readable fallback title from a SharePoint / Stream URL."""
+    norm = _normalize_raw_url(url)
+    if norm:
+        parsed = urlparse(norm)
+        path_lower = parsed.path.lower().rstrip("/")
+        if path_lower.endswith("/stream.aspx") or path_lower == "/stream.aspx":
+            decoded_id = _extract_sharepoint_id_param(parsed.query)
+            if decoded_id:
+                base = decoded_id.rstrip("/").rsplit("/", 1)[-1].strip()
+                stem = strip_media_extension(base)
+                if stem:
+                    return stem
+
+        # Also handle direct filename paths under /:v:/r/.../<filename>.mp4
+        path_parts = [unquote(p).strip() for p in parsed.path.split("/") if p.strip()]
+        if path_parts:
+            tail = path_parts[-1]
+            stripped = strip_media_extension(tail)
+            if stripped and stripped != tail:
+                return stripped
+
+    return "SharePoint_Video"
+
+
+def extract_sharepoint_id(url: str) -> str | None:
+    """Extract a stable identifier from a SharePoint / Microsoft Stream video URL.
+
+    Supports:
+    - Share links: ``https://<tenant>.sharepoint.com/:v:/g/.../<token>`` (and ``:v:/s/``, ``:v:/r/``, etc.)
+    - Stream player links: ``https://<tenant>.sharepoint.com/.../stream.aspx?id=...``
+    """
+    norm = _normalize_raw_url(url)
+    if not norm:
+        return None
+    parsed = urlparse(norm)
+    host = (parsed.hostname or "").lower()
+    if not _SHAREPOINT_HOST_RE.match(host):
+        return None
+
+    path_parts = [p for p in parsed.path.split("/") if p]
+    if (
+        len(path_parts) >= 3
+        and path_parts[0].lower() == ":v:"
+        and len(path_parts[1]) == 1
+        and path_parts[1].isalpha()
+    ):
+        token = unquote(path_parts[-1]).strip()
+        if token and _SHAREPOINT_TOKEN_RE.match(token):
+            return token
+        if token:
+            stem = strip_media_extension(token)
+            slug = clean_filename(stem, max_length=40)
+            digest = hashlib.sha1(f"{host}{unquote(parsed.path)}".encode("utf-8")).hexdigest()[:10]
+            return f"{slug}_{digest}" if slug and slug != "untitled" else f"sp_{digest}"
+        return None
+
+    path_lower = parsed.path.lower().rstrip("/")
+    if path_lower.endswith("/stream.aspx") or path_lower == "/stream.aspx":
+        decoded_id = _extract_sharepoint_id_param(parsed.query)
+        if not decoded_id:
+            return None
+        base = decoded_id.rstrip("/").rsplit("/", 1)[-1].strip()
+        stem = strip_media_extension(base)
+        slug = clean_filename(stem, max_length=40) if stem else ""
+        digest = hashlib.sha1(f"{host}{decoded_id}".encode("utf-8")).hexdigest()[:10]
+        return f"{slug}_{digest}" if slug and slug != "untitled" else f"sp_{digest}"
+
+    return None
+
+
 def detect_url_type(url: str, include_playlist: bool = False) -> tuple[str, str]:
     """Classify a URL into (kind, id).
 
@@ -282,8 +375,9 @@ def detect_url_type(url: str, include_playlist: bool = False) -> tuple[str, str]
         ("youtube_video", video_id)
         ("gdrive_folder", folder_id)
         ("gdrive_file", file_id)
+        ("sharepoint", sharepoint_id)
     Raises:
-        URLParseError if URL is not a recognized YouTube or Google Drive link.
+        URLParseError if URL is not a recognized YouTube, Google Drive, or SharePoint link.
     """
     norm = _normalize_raw_url(url)
     if not norm:
@@ -317,8 +411,16 @@ def detect_url_type(url: str, include_playlist: bool = False) -> tuple[str, str]
             f"رابط Google Drive غير مدعوم / Unsupported Google Drive URL: {url}"
         )
 
+    if _SHAREPOINT_HOST_RE.match(host):
+        sp_id = extract_sharepoint_id(norm)
+        if sp_id:
+            return ("sharepoint", sp_id)
+        raise URLParseError(
+            f"رابط SharePoint غير مدعوم / Unsupported SharePoint URL: {url}"
+        )
+
     raise URLParseError(
-        f"رابط غير مدعوم (يدعم فقط YouTube و Google Drive) / Unsupported URL: {url}"
+        f"رابط غير مدعوم (يدعم فقط YouTube و Google Drive و SharePoint) / Unsupported URL: {url}"
     )
 
 
@@ -688,6 +790,57 @@ def _fetch_youtube_metadata(
     ]
 
 
+def _fetch_sharepoint_metadata(
+    url: str,
+    sp_id: str,
+    config: AppConfig | None = None,
+) -> ParsedMediaItem:
+    """Best-effort metadata lookup for SharePoint / Stream via yt-dlp; falls back cleanly to URL title."""
+    fallback_title = _derive_sharepoint_fallback_title(url)
+    title = ""
+    duration_val: float | None = None
+
+    try:
+        import yt_dlp
+
+        timeout = config.socket_timeout if config else 30
+        ydl_opts: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "socket_timeout": timeout,
+            "noplaylist": True,
+        }
+        if config and config.proxy:
+            ydl_opts["proxy"] = config.proxy
+        cookies_path = str(getattr(config, "cookies_file", "") or "").strip() if config else ""
+        if cookies_path and os.path.isfile(cookies_path):
+            ydl_opts["cookiefile"] = cookies_path
+
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+        if isinstance(info, dict):
+            raw_title = (info.get("title") or "").strip()
+            if raw_title:
+                title = strip_media_extension(raw_title) or raw_title
+            dur = info.get("duration")
+            if isinstance(dur, (int, float)) and dur >= 0:
+                duration_val = float(dur)
+    except Exception:
+        # Keep fallback title from URL so private/cookie-gated links still enqueue cleanly
+        # and surface the crisp bilingual login hint during download.
+        pass
+
+    return ParsedMediaItem(
+        source_type="sharepoint",
+        url=url,
+        source_id=sp_id,
+        title=title or fallback_title,
+        seq_num=1,
+        duration_seconds=duration_val,
+    )
+
+
 def _flatten_input_urls(urls: str | Iterable[str]) -> list[str]:
     """Normalize raw URL list or multiline text into individual URL strings."""
     if isinstance(urls, str):
@@ -720,13 +873,14 @@ def expand_urls(
     fetch_metadata: bool = True,
     include_playlist: bool = False,
 ) -> list[ParsedMediaItem]:
-    """Detect, expand, normalize, and deduplicate YouTube and Google Drive URLs.
+    """Detect, expand, normalize, and deduplicate YouTube, Google Drive, and SharePoint URLs.
 
     Supports:
     - YouTube single videos: ``watch?v=``, ``youtu.be/``, ``shorts/``, ``live/``, ``embed/``
     - YouTube playlists: ``playlist?list=`` (and ``watch?v=...&list=`` when ``include_playlist=True``)
     - Google Drive single files: ``/file/d/<ID>``, ``open?id=<ID>``, ``uc?id=<ID>``
     - Google Drive shared folders: ``/drive/folders/<ID>`` (public HTML parsing, no OAuth)
+    - Microsoft SharePoint / Stream: ``/:v:/...`` share links and ``stream.aspx?id=...``
 
     Deduplicates items by ``(source_type, source_id)`` preserving first-seen order
     and assigns 1-based sequential ``seq_num``.
@@ -788,6 +942,22 @@ def expand_urls(
 
         elif kind == "gdrive_folder":
             expanded.extend(_fetch_gdrive_folder(item_id, config=config))
+
+        elif kind == "sharepoint":
+            norm_url = _normalize_raw_url(raw_url)
+            if fetch_metadata:
+                expanded.append(_fetch_sharepoint_metadata(norm_url, item_id, config=config))
+            else:
+                expanded.append(
+                    ParsedMediaItem(
+                        source_type="sharepoint",
+                        url=norm_url,
+                        source_id=item_id,
+                        title=_derive_sharepoint_fallback_title(norm_url),
+                        seq_num=1,
+                        duration_seconds=None,
+                    )
+                )
 
     # Deduplicate by (source_type, source_id) preserving order
     deduped: list[ParsedMediaItem] = []

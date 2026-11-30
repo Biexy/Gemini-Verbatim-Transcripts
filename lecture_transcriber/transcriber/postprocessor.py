@@ -3,10 +3,10 @@
 Provides:
 - Timestamp shifting across chunked audio transcripts (`shift_timestamps`)
 - Transcript cleaning & multi-paragraph AI hallucination loop elimination (`clean_transcript_body`)
-- Structured NotebookLM-ready Markdown formatting (`format_lecture_markdown`)
+- Structured Markdown formatting (`format_lecture_markdown`)
 - Course-level artifact generation (`rebuild_course_artifacts`):
   - `_Summary_Report.md`
-  - `000_Complete_<clean_course_name>_NotebookLM.md`
+  - `000_Complete_<clean_course_name>.md`
 """
 
 from __future__ import annotations
@@ -447,7 +447,7 @@ def format_lecture_markdown(
     url: str,
     cleaned_body: str,
 ) -> str:
-    """Format a cleaned lecture transcript into structured, NotebookLM-friendly Markdown."""
+    """Format a cleaned lecture transcript into structured, readable Markdown."""
     try:
         seq_display = f"{int(seq_num):03d}"
     except (TypeError, ValueError):
@@ -456,6 +456,7 @@ def format_lecture_markdown(
     source_map = {
         "youtube": "YouTube",
         "gdrive": "Google Drive",
+        "sharepoint": "Microsoft SharePoint",
     }
     source_label = source_map.get(str(source_type or "").lower(), str(source_type or "Unknown"))
 
@@ -529,7 +530,7 @@ def rebuild_course_artifacts(
     output_dir: str,
     jobs_list: Iterable[Any],
 ) -> dict[str, Any]:
-    """Regenerate `_Summary_Report.md` and `000_Complete_<clean_course_name>_NotebookLM.md`.
+    """Regenerate `_Summary_Report.md` and `000_Complete_<clean_course_name>.md`.
 
     Args:
         course_name: Human-readable course name.
@@ -537,7 +538,7 @@ def rebuild_course_artifacts(
         jobs_list: Iterable of job dicts or job objects belonging to the course.
 
     Returns:
-        Dict with keys `summary_report`, `notebooklm_file`, `completed_count`, `total_count`.
+        Dict with keys `summary_report`, `complete_file`, `completed_count`, `total_count`.
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -551,7 +552,7 @@ def rebuild_course_artifacts(
 
     clean_course = _safe_clean_filename(course_name or "Course")
     summary_path = os.path.join(output_dir, "_Summary_Report.md")
-    combined_filename = f"000_Complete_{clean_course}_NotebookLM.md"
+    combined_filename = f"000_Complete_{clean_course}.md"
     combined_path = os.path.join(output_dir, combined_filename)
 
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -591,7 +592,12 @@ def rebuild_course_artifacts(
         else:
             file_link = "-"
 
-        src_label = "YouTube" if source_type == "youtube" else ("Google Drive" if source_type == "gdrive" else source_type)
+        src_labels = {
+            "youtube": "YouTube",
+            "gdrive": "Google Drive",
+            "sharepoint": "SharePoint",
+        }
+        src_label = src_labels.get(source_type.lower(), source_type)
         url_cell = f"[{src_label}]({url})" if url else src_label
         safe_title_cell = title.replace("|", "\\|")
 
@@ -608,7 +614,7 @@ def rebuild_course_artifacts(
         f"- **إجمالي المحاضرات / Total Lectures**: {total_count}",
         f"- **المحاضرات المكتملة / Completed**: {completed_count} / {total_count}",
         f"- **آخر تحديث / Last Updated**: {now_str}",
-        f"- **الملف المجمع لـ NotebookLM**: [{combined_filename}]({_file_uri(combined_path)})",
+        f"- **الملف الشامل للمادة / Complete Course File**: [{combined_filename}]({_file_uri(combined_path)})",
         "",
         "## قائمة المحاضرات والتفريغات",
         "",
@@ -619,7 +625,7 @@ def rebuild_course_artifacts(
     ]
     _atomic_write_text(summary_path, "\n".join(summary_lines))
 
-    # 2. Build 000_Complete_<clean_course_name>_NotebookLM.md
+    # 2. Build 000_Complete_<clean_course_name>.md
     toc_lines: list[str] = []
     sections: list[str] = []
 
@@ -642,7 +648,7 @@ def rebuild_course_artifacts(
             sections.append(lecture_md)
 
     combined_header = [
-        f"# {course_name} — التفريغ الشامل (NotebookLM Master)",
+        f"# {course_name} — التفريغ الشامل / Complete Course Transcript",
         "",
         f"- **المادة / Course**: {course_name}",
         f"- **عدد المحاضرات المضمنة / Included Lectures**: {len(sections)} / {total_count}",
@@ -664,7 +670,7 @@ def rebuild_course_artifacts(
 
     return {
         "summary_report": summary_path,
-        "notebooklm_file": combined_path,
+        "complete_file": combined_path,
         "completed_count": completed_count,
         "total_count": total_count,
     }

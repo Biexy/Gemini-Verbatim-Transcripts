@@ -187,6 +187,7 @@ class AppConfig:
     models: list[str] = field(default_factory=lambda: list(DEFAULT_MODELS))
     port: int = 8765
     proxy: str = ""
+    cookies_file: str = ""
 
     def __post_init__(self) -> None:
         self.gemini_api_key = (self.gemini_api_key or "").strip()
@@ -208,6 +209,7 @@ class AppConfig:
         self.max_retries = max(0, int(self.max_retries))
         self.port = max(1, min(65535, int(self.port)))
         self.proxy = (self.proxy or "").strip()
+        self.cookies_file = (self.cookies_file or "").strip()
 
         if isinstance(self.models, str):
             self.models = [m.strip() for m in re.split(r"[,\r\n]+", self.models) if m.strip()]
@@ -322,6 +324,8 @@ class ConfigManager:
                     value = vq_val
                 elif key == "keep_audio":
                     value = _coerce_bool(value, default=False)
+                elif key == "cookies_file":
+                    value = str(value).strip()
                 current[key] = value
             self._config = AppConfig.from_dict(current)
             return self.save(self._config)

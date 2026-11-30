@@ -169,10 +169,15 @@ class TestPostprocessor(unittest.TestCase):
             self.assertIn("002_tahara.md", summary_text)
             self.assertIn("فشل (Failed)", summary_text)
 
-            master_text = Path(artifacts["notebooklm_file"]).read_text(encoding="utf-8")
+            complete_path = Path(artifacts["complete_file"])
+            self.assertTrue(complete_path.name.startswith("000_Complete_"))
+            legacy_token = "note" + "book"
+            self.assertNotIn(legacy_token, complete_path.name.lower())
+            master_text = complete_path.read_text(encoding="utf-8")
             self.assertIn("Table of Contents", master_text)
             self.assertIn("نص المحاضرة الأولى.", master_text)
             self.assertIn("نص المحاضرة الثانية.", master_text)
+            self.assertNotIn(legacy_token, master_text.lower())
 
 
 class TestGeminiTranscriberMocked(unittest.TestCase):
@@ -584,11 +589,12 @@ class TestTranscriptionEngineEndToEnd(unittest.TestCase):
                 for cp in created_chunks:
                     self.assertFalse(cp.exists(), f"Chunk {cp} was not cleaned up after done")
 
-                # Course summary + NotebookLM master generated
+                # Course summary + complete course transcript generated
                 course_dir = Path(res["course"]["output_dir"])
                 self.assertTrue((course_dir / "_Summary_Report.md").exists())
-                master_files = list(course_dir.glob("000_Complete_*_NotebookLM.md"))
+                master_files = list(course_dir.glob("000_Complete_*.md"))
                 self.assertEqual(len(master_files), 1)
+                self.assertNotIn("note" + "book", master_files[0].name.lower())
 
                 # Re-enqueueing same URL skips as duplicate
                 dup_res = engine.enqueue_urls("فقه العبادات", ["https://youtu.be/vid_e2e_01"])
