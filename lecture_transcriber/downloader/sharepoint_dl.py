@@ -27,14 +27,16 @@ from .youtube_dl import (
     _wait_interruptible,
 )
 
-SHAREPOINT_ECO_AUDIO_FORMAT = "bestaudio[abr<=64]/bestaudio[abr<=96]/bestaudio/ba"
+SHAREPOINT_ECO_AUDIO_FORMAT = "bestaudio[abr<=64]/bestaudio[abr<=96]/worstaudio/bestaudio/ba"
 SHAREPOINT_BALANCED_AUDIO_FORMAT = "bestaudio[abr<=128]/bestaudio/ba"
 SHAREPOINT_STRICT_AUDIO_FORMAT = SHAREPOINT_ECO_AUDIO_FORMAT
-SHAREPOINT_FALLBACK_AUDIO_FORMAT = "best/source"
+SHAREPOINT_FALLBACK_AUDIO_FORMAT = "source/best"
 
+# On SharePoint slide recordings, the original `source` MP4 is typically far smaller
+# and sharper than SharePoint's transcoded DASH/HLS video segments (e.g. 50 MB vs 155 MB).
 SHAREPOINT_VIDEO_QUALITY_FORMATS: dict[str, str] = {
     "480p": "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/source/best",
-    "720p": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/source/best",
+    "720p": "source/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best",
     "best": "source/bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
 }
 SHAREPOINT_FALLBACK_VIDEO_FORMAT = "source/best"
